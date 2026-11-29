@@ -1,0 +1,65 @@
+<?php
+
+namespace Webong\Propane;
+
+use Illuminate\Queue\QueueManager;
+use Illuminate\Support\ServiceProvider;
+use Laravel\Horizon\Console as Horizon;
+use Laravel\Octane\Commands as Octane;
+use Webong\Propane\Console\ManageJobs;
+use Webong\Propane\Console\ReloadServer;
+use Webong\Propane\Console\StartServer;
+use Webong\Propane\Console\StatusServer;
+use Webong\Propane\Console\StopServer;
+use Webong\Propane\Queue\QueueRunner;
+use Webong\Propane\Queue\RoadRunnerConnector;
+use Webong\Propane\Queue\RoadRunnerJobs;
+use Webong\Propane\Queue\WorkermanJobs;
+
+final class PropaneServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $managesJobs = RoadRunnerJobs::managesDefaultConnection();
+        if ($managesJobs) {
+            $this->app->booted(function (): void {
+                $this->app->make(QueueManager::class)->extend('roadrunner', static fn () => new RoadRunnerConnector);
+            });
+        }
+
+        if (! $this->app->runningInConsole()) {
+            return;
+        }
+
+        // Octane and Horizon resolve their commands through Laravel's container.
+        $this->app->bind(Octane\StartCommand::class, StartServer::class);
+        $this->app->bind(Octane\ReloadCommand::class, ReloadServer::class);
+        $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
+        $this->app->bind(Octane\StopCommand::class, StopServer::class);
+
+        if (config('horizon.runner') === 'workerman') {
+            $this->app->bind(QueueRunner::class, WorkermanJobs::class);
+            $this->registerJobsCommands('Workerman');
+        } elseif ($managesJobs) {
+            $this->app->bind(QueueRunner::class, RoadRunnerJobs::class);
+            $this->registerJobsCommands('RoadRunner Jobs');
+        }
+    }
+
+    private function registerJobsCommands(string $runner): void
+    {
+        $commands = [
+            Horizon\HorizonCommand::class => ['horizon {--environment= : The environment name}', "Start $runner in the foreground"],
+            Horizon\StatusCommand::class => ['horizon:status', "Show $runner queue status"],
+            Horizon\PauseCommand::class => ['horizon:pause', "Pause $runner queues"],
+            Horizon\ContinueCommand::class => ['horizon:continue', "Resume $runner queues"],
+            Horizon\TerminateCommand::class => ['horizon:terminate {--wait : Wait for all workers to terminate}', "Terminate $runner"],
+        ];
+
+        foreach ($commands as $command => [$signature, $description]) {
+            $this->app->bind($command, static fn () => new ManageJobs($signature, $description));
+        }
+
+        $this->commands(array_keys($commands));
+    }
+}

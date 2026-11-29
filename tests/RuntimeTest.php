@@ -1,0 +1,353 @@
+<?php
+
+namespace Webong\Propane\Tests;
+
+use Closure;
+use Illuminate\Filesystem\Filesystem;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
+use Symfony\Component\Yaml\Yaml;
+
+final class RuntimeTest extends TestCase
+{
+    private string $appPath;
+
+    private array $env = [
+        'APP_ENV' => 'testing',
+        'APP_DEBUG' => 'true',
+        'APP_KEY' => 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'OCTANE_SERVER' => 'workerman',
+    ];
+
+    protected function setUp(): void
+    {
+        $this->appPath = sys_get_temp_dir().'/propane-test-'.bin2hex(random_bytes(8));
+        $files = new Filesystem;
+        $files->copyDirectory(__DIR__.'/Fixtures/app', $this->appPath);
+        $files->ensureDirectoryExists($this->appPath.'/bootstrap/cache');
+        $files->ensureDirectoryExists($this->appPath.'/storage/framework');
+        $files->ensureDirectoryExists($this->appPath.'/public');
+        symlink(dirname(__DIR__).'/vendor', $this->appPath.'/vendor');
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->appPath)) {
+            unlink($this->appPath.'/vendor');
+            (new Filesystem)->deleteDirectory($this->appPath);
+        }
+    }
+
+    public function test_workerman_handles_requests_and_recycles_through_octane_commands(): void
+    {
+        $port = $this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=1', '--max-requests=3');
+        $master->start();
+
+        try {
+            $first = $this->await($master, fn () => $this->request($port, 'first'));
+            $this->assertSame('first', $first['value']);
+            $this->artisan('octane:status')->mustRun();
+            $duplicate = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+            $this->assertSame(1, $duplicate->run());
+            $this->assertStringContainsString('already running', $duplicate->getOutput());
+
+            $second = $this->request($port, 'second');
+            $this->assertSame($first['pid'], $second['pid']);
+            $this->assertNull($second['previous']);
+            $this->assertSame('second', $second['value']);
+            $this->assertSame($first['pid'], $this->request($port, 'third')['pid']);
+
+            $recycled = $this->await($master, function () use ($port, $first) {
+                $response = $this->request($port, 'recycled');
+
+                return isset($response['pid']) && $response['pid'] !== $first['pid'] ? $response : null;
+            });
+
+            $this->artisan('octane:reload')->mustRun();
+            $this->await($master, function () use ($port, $recycled) {
+                $response = $this->request($port, 'reloaded');
+
+                return isset($response['pid']) && $response['pid'] !== $recycled['pid'] ? $response : null;
+            });
+
+            $this->artisan('octane:stop')->mustRun();
+            $this->assertSame(0, $master->wait());
+            $this->assertSame(1, $this->artisan('octane:status')->run());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $master->stop(3);
+            }
+        }
+    }
+
+    public static function laravelQueueConnections(): array
+    {
+        return ['database' => ['database'], 'redis' => ['redis']];
+    }
+
+    #[DataProvider('laravelQueueConnections')]
+    public function test_workerman_runs_laravel_queues_through_horizon_commands(string $connection): void
+    {
+        $this->env['QUEUE_CONNECTION'] = $connection;
+        $this->env['HORIZON_RUNNER'] = 'workerman';
+        $this->env['CACHE_STORE'] = 'file';
+        if ($connection === 'database') {
+            $this->env['DB_CONNECTION'] = 'sqlite';
+            $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
+            touch($this->env['DB_DATABASE']);
+            $this->artisan('make:queue-table')->mustRun();
+            $this->artisan('migrate', '--force')->mustRun();
+        } else {
+            $port = getenv('PROPANE_TEST_REDIS_PORT');
+            if ($port === false || ! extension_loaded('redis')) {
+                $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT to a local Redis port and enable phpredis.');
+            }
+
+            $this->env['REDIS_HOST'] = '127.0.0.1';
+            $this->env['REDIS_PORT'] = $port;
+            $this->env['REDIS_PREFIX'] = basename($this->appPath).':';
+        }
+
+        $this->artisan('config:cache')->mustRun();
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $master = $this->artisan('horizon');
+        $http->start();
+        $master->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $status = $this->await($master, function () {
+                $command = $this->artisan('horizon:status');
+
+                return $command->run() === 0 ? $command->getOutput() : null;
+            });
+            $this->assertStringContainsString($connection.':default,mail', $status);
+            $this->artisan('horizon:pause')->mustRun();
+            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/first'));
+            usleep(1_200_000);
+            $this->assertFileDoesNotExist($this->appPath.'/storage/first');
+
+            $this->artisan('horizon:continue')->mustRun();
+            $first = $this->readQueueProbe($master, 'first');
+            $this->assertSame($connection, $first['connection']);
+            $this->assertStringEndsWith('mail', $first['queue']);
+            $this->assertSame(1, $first['attempts']);
+
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
+            $retry = $this->readQueueProbe($master, 'retry');
+            $this->assertSame(2, $retry['attempts']);
+            $this->assertNotSame($first['pid'], $retry['pid']);
+
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
+            $this->await($master, fn () => is_file($this->appPath.'/storage/drain.started'));
+            $stop = $this->artisan('horizon:terminate', '--wait');
+            $stop->start();
+            $this->await($master, fn () => str_contains($master->getOutput(), 'received signal SIGQUIT'));
+            $this->assertTrue($stop->isRunning());
+            touch($this->appPath.'/storage/drain.release');
+            $this->assertSame(0, $stop->wait(), $stop->getOutput().$stop->getErrorOutput());
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+            $this->assertFileExists($this->appPath.'/storage/drain');
+            $this->assertSame(1, $this->artisan('horizon:status')->run());
+        } finally {
+            touch($this->appPath.'/storage/drain.release');
+            if ($master->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $master->stop(5);
+            }
+            if ($http->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $http->stop(3);
+            }
+        }
+    }
+
+    private function readQueueProbe(Process $master, string $probe): array
+    {
+        $body = $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/'.$probe));
+
+        return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function test_roadrunner_serves_http_with_yaml_generated_from_octane_config(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $port = $this->freePort();
+        $this->env['PROPANE_TEST_HTTP_PORT'] = (string) $port;
+        $this->env['PROPANE_TEST_RR_HTTP_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $master = $this->artisan('octane:start', '--server=roadrunner', '--workers=1');
+        $master->start();
+
+        try {
+            $first = $this->await($master, fn () => $this->request($port, 'first'));
+            $this->assertSame('first', $first['value']);
+            $yaml = $this->generatedConfig('http');
+            $this->assertSame("127.0.0.1:$port", $yaml['http']['address']);
+            $this->assertSame(1, $yaml['http']['pool']['num_workers']);
+            $this->assertSame(30, $yaml['http']['pool']['max_jobs']);
+            $this->assertSame('15s', $yaml['http']['pool']['supervisor']['exec_ttl']);
+            $this->assertSame('5s', $yaml['http']['pool']['allocate_timeout']);
+            $this->assertSame([], $yaml['http']['middleware']);
+            $this->assertSame($this->env['PROPANE_TEST_RR_HTTP_RPC'], $yaml['rpc']['listen']);
+            $this->assertArrayNotHasKey('jobs', $yaml);
+
+            $duplicate = $this->artisan('octane:start', '--server=roadrunner', '--port='.$this->freePort());
+            $this->assertSame(1, $duplicate->run());
+            $this->assertStringContainsString('already running', $duplicate->getOutput());
+            $this->assertSame($yaml, $this->generatedConfig('http'));
+
+            $second = $this->request($port, 'second');
+            $this->assertSame($first['pid'], $second['pid']);
+            $this->assertNull($second['previous']);
+
+            $this->artisan('octane:status', '--server=roadrunner')->mustRun();
+            $this->artisan('octane:reload', '--server=roadrunner')->mustRun();
+            $this->await($master, function () use ($port, $first) {
+                $response = $this->request($port, 'reloaded');
+
+                return isset($response['pid']) && $response['pid'] !== $first['pid'] ? $response : null;
+            });
+            $this->artisan('octane:stop', '--server=roadrunner')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop', '--server=roadrunner')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
+    public function test_roadrunner_processes_jobs_through_horizon_commands(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $port = $this->freePort();
+        $this->env['PROPANE_TEST_HTTP_PORT'] = (string) $port;
+        $this->env['OCTANE_SERVER'] = 'roadrunner';
+        $httpRpc = $this->freePort();
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $this->artisan('config:cache')->mustRun();
+        $http = $this->artisan('octane:start', '--workers=1', '--rpc-port='.$httpRpc);
+        $master = $this->artisan('horizon');
+        $http->start();
+        $master->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $this->await($master, fn () => $this->artisan('horizon:status')->run() === 0);
+            $yaml = $this->generatedConfig('jobs');
+            $this->assertSame($this->env['PROPANE_TEST_RR_JOBS_RPC'], $yaml['rpc']['listen']);
+            $this->assertSame(['default', 'mail'], $yaml['jobs']['consume']);
+            $this->assertSame('memory', $yaml['jobs']['pipelines']['default']['driver']);
+            $this->assertSame('memory', $yaml['jobs']['pipelines']['mail']['driver']);
+            $this->assertSame(['num_workers' => 2], $yaml['jobs']['pool']);
+            $this->assertArrayNotHasKey('http', $yaml);
+            $this->artisan('horizon:pause')->mustRun();
+            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/enqueue'));
+            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
+            $this->assertFileDoesNotExist($this->appPath.'/storage/completed');
+            $this->artisan('horizon:continue')->mustRun();
+            $status = $this->artisan('horizon:status')->mustRun()->getOutput();
+            $this->assertStringContainsString('Running', $status);
+            $this->assertStringContainsString('Publishing only', $status);
+            $this->assertSame('processed', $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/completed')));
+            $this->artisan('horizon:terminate')->mustRun();
+            $terminate = $this->artisan('horizon:terminate', '--wait');
+            $this->assertSame(0, $terminate->run(), $terminate->getOutput().$master->getOutput().$master->getErrorOutput());
+            $this->assertSame(0, $master->wait());
+            $this->assertSame(1, $this->artisan('horizon:status')->run());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $master->stop(5);
+            }
+            if ($http->isRunning()) {
+                $this->artisan('octane:stop', '--server=roadrunner')->run();
+                $http->wait();
+            }
+        }
+    }
+
+    public function test_providers_leave_native_command_routes_available(): void
+    {
+        $this->env['QUEUE_CONNECTION'] = 'redis';
+        $nativeHorizon = $this->artisan('help', 'horizon')->mustRun()->getOutput();
+        $this->assertStringContainsString('master supervisor', $nativeHorizon);
+
+        $nativeOctane = $this->artisan('octane:status', '--server=roadrunner');
+        $this->assertSame(1, $nativeOctane->run());
+        $this->assertStringContainsString('Octane server is not running', $nativeOctane->getOutput());
+    }
+
+    private function configureRoadRunnerBinary(): void
+    {
+        $binary = getenv('PROPANE_TEST_RR');
+        if ($binary === false || ! is_executable($binary)) {
+            $this->markTestSkipped('Set PROPANE_TEST_RR to the RoadRunner binary to run this test.');
+        }
+
+        $this->env['PROPANE_TEST_RR_BINARY'] = $binary;
+    }
+
+    private function generatedConfig(string $plugin): array
+    {
+        $this->assertFileDoesNotExist($this->appPath.'/.rr.yaml');
+        $path = $this->appPath.'/storage/framework/propane/roadrunner-'.$plugin.'/.rr.yaml';
+        $this->assertSame(0600, fileperms($path) & 0777);
+        $config = Yaml::parseFile($path);
+        $this->assertSame('3', $config['version']);
+        $worker = $plugin === 'http'
+            ? [PHP_BINARY, 'vendor/bin/roadrunner-worker']
+            : [PHP_BINARY, 'vendor/bin/rr-worker', 'start', '--laravel-path=.'];
+        $this->assertSame($worker, $config['server']['command']);
+
+        return $config;
+    }
+
+    private function artisan(string ...$arguments): Process
+    {
+        return new Process([PHP_BINARY, 'artisan', ...$arguments], $this->appPath, $this->env, timeout: 55);
+    }
+
+    private function freePort(): int
+    {
+        $listener = stream_socket_server('tcp://127.0.0.1:0');
+        $this->assertIsResource($listener);
+        $address = stream_socket_get_name($listener, false);
+        fclose($listener);
+
+        return (int) substr(strrchr($address, ':'), 1);
+    }
+
+    private function request(int $port, string $value, string $path = '/probe'): ?array
+    {
+        $context = stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => "Content-Type: application/json\r\nConnection: close",
+            'content' => json_encode(['value' => $value]),
+            'timeout' => 0.5,
+        ]]);
+        $body = @file_get_contents("http://127.0.0.1:$port$path", context: $context);
+
+        return $body === false ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function await(Process $process, Closure $read): mixed
+    {
+        $deadline = hrtime(true) + 10_000_000_000;
+        do {
+            if ($value = $read()) {
+                return $value;
+            }
+
+            usleep(50_000);
+        } while ($process->isRunning() && hrtime(true) < $deadline);
+
+        $this->fail($process->getOutput().$process->getErrorOutput());
+    }
+}

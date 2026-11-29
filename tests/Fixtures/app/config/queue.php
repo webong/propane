@@ -1,0 +1,18 @@
+<?php
+
+return [
+    'default' => env('QUEUE_CONNECTION', 'roadrunner'),
+    'connections' => [
+        'roadrunner' => [
+            'driver' => 'roadrunner',
+            'queue' => 'default',
+            'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),
+            'pipelines' => [
+                'publish-only' => ['driver' => 'memory'],
+            ],
+        ],
+        'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'default', 'block_for' => 0],
+        'database' => ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => 90],
+    ],
+    'failed' => ['driver' => 'null'],
+];
