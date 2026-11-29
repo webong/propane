@@ -3,9 +3,13 @@
 namespace Webong\Propane;
 
 use Illuminate\Queue\QueueManager;
+use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Horizon\Console as Horizon;
 use Laravel\Octane\Commands as Octane;
+use Psr\Log\LoggerInterface;
+use RoadRunner\PsrLogger\RpcLogger;
+use Spiral\RoadRunnerLaravel\Logging\LoggerServiceProvider;
 use Webong\Propane\Console\ManageJobs;
 use Webong\Propane\Console\ReloadServer;
 use Webong\Propane\Console\StartServer;
@@ -20,6 +24,10 @@ final class PropaneServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        if ($this->app->providerIsLoaded(LoggerServiceProvider::class) && ! Env::get('RR_MODE') && ! Env::get('RR_RPC')) {
+            $this->app->extend(LoggerInterface::class, static fn (LoggerInterface $logger, $app) => $logger instanceof RpcLogger ? $app->make('log') : $logger);
+        }
+
         $managesJobs = RoadRunnerJobs::managesDefaultConnection();
         if ($managesJobs) {
             $this->app->booted(function (): void {

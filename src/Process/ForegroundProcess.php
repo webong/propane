@@ -16,7 +16,13 @@ final class ForegroundProcess
     public function run(array | Closure $command, array $environment, Closure $output, array $metadata = []): int
     {
         $files = new Filesystem;
-        $files->ensureDirectoryExists(dirname($this->statePath), 0700);
+        $directory = dirname($this->statePath);
+        if (! $files->isDirectory($directory)
+            && ! $files->makeDirectory($directory, 0700, recursive: true, force: true)
+            && ! $files->isDirectory($directory)) {
+            throw new RuntimeException('Unable to create the Propane process directory.');
+        }
+
         $lock = fopen($this->statePath.'.lock', 'c');
 
         if ($lock === false) {

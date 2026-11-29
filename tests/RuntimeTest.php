@@ -94,6 +94,7 @@ final class RuntimeTest extends TestCase
         $this->env['QUEUE_CONNECTION'] = $connection;
         $this->env['HORIZON_RUNNER'] = 'workerman';
         $this->env['CACHE_STORE'] = 'file';
+        $this->env['LOG_CHANNEL'] = 'single';
         if ($connection === 'database') {
             $this->env['DB_CONNECTION'] = 'sqlite';
             $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
@@ -141,6 +142,7 @@ final class RuntimeTest extends TestCase
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
             $retry = $this->readQueueProbe($master, 'retry');
             $this->assertSame(2, $retry['attempts']);
+            $this->assertStringContainsString('Retry the queue probe.', (string) @file_get_contents($this->appPath.'/storage/logs/laravel.log'));
             $this->assertNotSame($first['pid'], $retry['pid']);
 
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
