@@ -7,6 +7,7 @@ use RuntimeException;
 use Spiral\Goridge\RPC\Codec\ProtobufCodec;
 use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Jobs\Jobs;
+use Spiral\RoadRunnerLaravel\OctaneWorker;
 use Webong\Propane\RoadRunner\RoadRunnerProcess;
 
 final class RoadRunnerJobs implements QueueRunner
@@ -31,7 +32,15 @@ final class RoadRunnerJobs implements QueueRunner
     public function start(string $environment, Closure $output, ?RoadRunnerWorkSession $session = null): int
     {
         $connection = self::connection($this->connectionName);
-        $configured = config('octane.roadrunner.jobs');
+        $lifecycle = $connection['lifecycle'] ?? 'queue';
+        if (! in_array($lifecycle, ['queue', 'octane'], true)) {
+            throw new RuntimeException('The RoadRunner queue lifecycle must be queue or octane.');
+        }
+        if ($lifecycle === 'octane' && ! class_exists(OctaneWorker::class)) {
+            throw new RuntimeException('Install roadrunner-php/laravel-bridge to use the Octane queue lifecycle.');
+        }
+
+        $configured = $connection['jobs'] ?? config('octane.roadrunner.jobs');
         $options = is_array($configured) && ! isset($connection['pipelines'])
             ? $configured
             : $this->options($connection, $environment, $session?->queues);
@@ -66,13 +75,22 @@ final class RoadRunnerJobs implements QueueRunner
         unset($options['rpc'], $options['shutdown_timeout']);
 
         $rpc = self::rpcAddress($connection);
+        $runtime = ['command' => dirname(__DIR__, 2).'/bin/roadrunner-queue.php'];
+        foreach (['binary', 'endure', 'logs'] as $setting) {
+            $runtime[$setting] = $connection[$setting] ?? config('octane.roadrunner.'.$setting);
+        }
 
         return $this->process->start(
             $options,
             $rpc,
             $environment,
             $output,
-            workerEnvironment: $session?->environment() ?? [],
+            $runtime,
+            workerEnvironment: [
+                'PROPANE_ROADRUNNER_QUEUE_LIFECYCLE' => $lifecycle,
+                'LARAVEL_OCTANE' => $lifecycle === 'octane' ? '1' : false,
+                ...($session?->environment() ?? ['PROPANE_ROADRUNNER_QUEUE_WORK' => false]),
+            ],
             shouldStop: $session?->monitor(RPC::create($rpc, new ProtobufCodec)),
         );
     }

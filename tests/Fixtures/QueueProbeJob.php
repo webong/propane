@@ -14,7 +14,12 @@ final class QueueProbeJob implements ShouldQueue
 
     public function handle(): void
     {
+        $scope = app('propane.test.queue-scope');
+        $previousScope = $scope->probe ?? null;
+        $scope->probe = $this->probe;
+
         if ($this->probe === 'retry' && $this->attempts() === 1) {
+            file_put_contents($this->path.'.first-attempt', (string) getmypid());
             throw new RuntimeException('Retry the queue probe.');
         }
 
@@ -36,6 +41,8 @@ final class QueueProbeJob implements ShouldQueue
             'attempts' => $this->attempts(),
             'connection' => $this->job->getConnectionName(),
             'queue' => $this->job->getQueue(),
+            'previousScope' => $previousScope,
+            'octaneTask' => app()->bound('propane.test.octane-task'),
         ], JSON_THROW_ON_ERROR));
     }
 }

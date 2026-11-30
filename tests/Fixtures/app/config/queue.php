@@ -6,6 +6,7 @@ return [
         'roadrunner' => [
             'driver' => 'roadrunner',
             'queue' => 'default',
+            'lifecycle' => env('PROPANE_TEST_RR_LIFECYCLE'),
             'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),
             'pipelines' => [
                 'publish-only' => ['driver' => 'memory'],

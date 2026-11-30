@@ -41,7 +41,10 @@ final class RoadRunnerServer
             $rpc = 'tcp://'.$this->address($rpcHost ?? $address['host'] ?? '127.0.0.1', $rpcPort ?? (string) ($address['port'] ?? 6001));
         }
 
-        return $this->process->start($options, $rpc, app()->environment(), $output, $logLevel);
+        $runtime = config('octane.roadrunner') ?? [];
+        $runtime['command'] ??= 'vendor/bin/roadrunner-worker';
+
+        return $this->process->start($options, $rpc, app()->environment(), $output, $runtime, $logLevel);
     }
 
     public function running(): bool

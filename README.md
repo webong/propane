@@ -59,19 +59,39 @@ Pause and continue apply to this Workerman runner. Termination lets running jobs
 
 ## Run RoadRunner Jobs
 
-Set `QUEUE_CONNECTION=roadrunner` and add the connection to `config/queue.php`.
+For local development, set these values in `.env` and add the connection to `config/queue.php`.
+
+```dotenv
+APP_ENV=local
+QUEUE_CONNECTION=roadrunner
+```
 
 ```php
 'roadrunner' => [
     'driver' => 'roadrunner',
     'queue' => env('RR_QUEUE', 'default'),
+    'binary' => env('RR_BINARY'),
+    'lifecycle' => env('RR_QUEUE_LIFECYCLE', 'queue'),
     'after_commit' => false,
 ],
 ```
 
-In local and testing environments, Propane can boot an in-memory pipeline for each queue right away. In other environments, declare the broker for each queue in the connection's `pipelines` array. Each entry uses the queue name as its key and contains RoadRunner's `driver` and `config` options. The connection's optional `rpc` value defaults to `tcp://127.0.0.1:6002`. Use the same address for the producer apps and the consumer process. [RoadRunner pipeline configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
+Both queue commands use `roadrunner/jobs` for delivery and Laravel's worker for job execution, events, retries, and timeouts. The connection's `lifecycle` setting controls how the app is prepared for each job.
+
+In `local` and `testing`, missing pipelines default to the in-memory driver. To use a broker, add a `pipelines` entry for each queue with RoadRunner's `driver` and `config` options. Other environments require explicit pipeline configuration. The optional `rpc` value defaults to `tcp://127.0.0.1:6002`. Use the same address for the producer apps and the consumer process. Optional connection settings also include `binary`, `logs`, and `endure`. [RoadRunner pipeline configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
 
 Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish options on an individual job.
+
+### Choose a queue lifecycle
+
+| Lifecycle | Use it when | Tradeoff |
+|---|---|---|
+| `queue` (default) | You want Laravel's standard queue worker lifecycle. | Boots the console kernel and clears scoped bindings between jobs. |
+| `octane` | Your jobs benefit from Octane's per-task sandbox or listeners such as `TaskReceived` and `TaskTerminated`. | The upstream Laravel bridge loads Octane. Each job runs in a cloned application container and triggers Octane's task listeners. |
+
+Set `RR_QUEUE_LIFECYCLE=octane` in `.env` to use the Octane lifecycle.
+
+The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process.
 
 ### Start a worker with `queue:work`
 
@@ -85,7 +105,7 @@ You can omit the connection name when RoadRunner is the default queue connection
 
 - `--tries`, `--backoff`, `--timeout`, `--force`, `--memory`, and `--rest` apply to the Laravel worker. Job-specific retry and timeout settings take precedence. `--json` writes Laravel job events to stdout and sends RoadRunner logs to stderr.
 - `--once`, `--max-jobs`, and `--max-time` stop the command. The job limit counts attempts, including retries. The time limit lets an active attempt finish.
-- `--stop-when-empty` and `--stop-when-empty-for` use the broker counts reported by RoadRunner. The accuracy of these counts depends on the pipeline driver. `--sleep` controls the empty wait and idle checks. Delayed jobs can become available after these commands exit. Use a persistent broker to keep jobs across RoadRunner restarts.
+- `--stop-when-empty` and, where available in Laravel, `--stop-when-empty-for` use the broker counts reported by RoadRunner. The accuracy of these counts depends on the pipeline driver. `--sleep` controls the empty wait and idle checks. Delayed jobs can become available after these commands exit. Use a persistent broker to keep jobs across RoadRunner restarts.
 
 ### Start a worker pool with `horizon`
 
@@ -97,11 +117,11 @@ php artisan horizon:continue
 php artisan horizon:terminate --wait
 ```
 
-Horizon is optional for RoadRunner Jobs. Where `config/horizon.php` is present, Propane reads the `queue` and `maxProcesses` values from supervisors on the selected connection, including overrides for the current environment. Those queues share a fixed RoadRunner worker pool. Without a matching supervisor, the default queue gets one worker. The native Horizon supervisor is the default for Redis.
+Where `config/horizon.php` is present, Propane reads the `queue` and `maxProcesses` values from supervisors on the selected connection, including overrides for the current environment. Those queues share a fixed RoadRunner worker pool. Without a matching supervisor, the default queue gets one worker. An app that installs Laravel Horizon can use its native supervisor for Redis.
 
 Choose one startup command per Laravel app. When RoadRunner Jobs is the selected Horizon runner, its status, pause, continue, and terminate commands can also manage the process started by `queue:work`.
 
-Pause and continue control the consumed pipelines. Dispatching to a paused pipeline through Propane leaves it paused. The Laravel queue connection's `shutdown_timeout` controls how long `horizon:terminate --wait` waits, with a default of 60 seconds. Allow more time than RoadRunner's `endure.grace_period`. If you are switching from Redis to RoadRunner Jobs, drain the existing Redis queues with their Redis workers.
+Pause and continue control the consumed pipelines. Dispatching to a paused pipeline through Propane leaves it paused. The Laravel queue connection's `shutdown_timeout` controls how long `horizon:terminate --wait` waits, with a default of 60 seconds. Allow more time than RoadRunner's `endure.grace_period`.
 
 ## Generated configuration
 

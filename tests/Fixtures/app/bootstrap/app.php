@@ -4,11 +4,13 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
+use Laravel\Octane\Events\TaskReceived;
+use Laravel\Octane\Events\TaskTerminated;
 use Webong\Propane\PropaneServiceProvider;
 use Webong\Propane\Tests\Fixtures\QueueProbeJob;
 use Webong\Propane\Tests\Fixtures\RecordJob;
 
-return Application::configure(basePath: dirname(__DIR__))
+$app = Application::configure(basePath: dirname(__DIR__))
     ->withProviders([PropaneServiceProvider::class])
     ->withRouting(using: static function (): void {
         Route::match(['GET', 'POST'], '/probe', static function (Request $request): array {
@@ -36,3 +38,16 @@ return Application::configure(basePath: dirname(__DIR__))
             return ['queued' => true];
         });
     })->withExceptions()->create();
+
+$app->scoped('propane.test.queue-scope', static fn () => new \stdClass);
+
+$app->booted(static function () use ($app): void {
+    $app['events']->listen(TaskReceived::class, static function (TaskReceived $event): void {
+        $event->sandbox->instance('propane.test.octane-task', true);
+    });
+    $app['events']->listen(TaskTerminated::class, static function (TaskTerminated $event): void {
+        touch($event->sandbox->storagePath('octane-task-terminated'));
+    });
+});
+
+return $app;

@@ -72,15 +72,11 @@ final class RoadRunnerWorkSession
         return $started;
     }
 
-    public function finishAttempt(string $output, ?int $exitCode = null, bool $processed = true): void
+    public function finishAttempt(string $output, ?int $exitCode = null): void
     {
-        $this->state(function (array $state) use ($output, $exitCode, $processed): array {
+        $this->state(function (array $state) use ($output, $exitCode): array {
             unset($state['worker']);
             $state['output'] = ($state['output'] ?? '').$output;
-            if (! $processed) {
-                return $state;
-            }
-
             $state['jobs'] = ($state['jobs'] ?? 0) + 1;
             $state['lastJob'] = hrtime(true);
             $state['exit'] = $exitCode ?? match (true) {
@@ -102,8 +98,9 @@ final class RoadRunnerWorkSession
     {
         $nextPoll = 0;
         $emptySince = null;
+        $idleTimeout = $this->options->stopWhenEmptyFor ?? 0;
 
-        return function () use ($rpc, &$nextPoll, &$emptySince): bool {
+        return function () use ($rpc, $idleTimeout, &$nextPoll, &$emptySince): bool {
             $state = $this->flushOutput();
             if (isset($state['exit'])) {
                 return true;
@@ -114,7 +111,7 @@ final class RoadRunnerWorkSession
             }
 
             $now = hrtime(true);
-            if ((! $this->once && ! $this->options->stopWhenEmpty && ! $this->options->stopWhenEmptyFor) || $now < $nextPoll) {
+            if ((! $this->once && ! $this->options->stopWhenEmpty && ! $idleTimeout) || $now < $nextPoll) {
                 return false;
             }
 
@@ -128,7 +125,7 @@ final class RoadRunnerWorkSession
             $emptySince ??= $now;
             $idleFor = $this->once || $this->options->stopWhenEmpty
                 ? max(0.1, (int) $this->options->sleep)
-                : $this->options->stopWhenEmptyFor;
+                : $idleTimeout;
 
             return $now - max($emptySince, $state['lastJob'] ?? $this->started) >= $idleFor * 1_000_000_000
                 && $this->stopIfIdle();

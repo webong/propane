@@ -224,12 +224,19 @@ final class RuntimeTest extends TestCase
         }
     }
 
-    public function test_roadrunner_processes_jobs_through_horizon_commands(): void
+    public static function roadRunnerLifecycles(): array
+    {
+        return ['queue' => ['queue'], 'octane' => ['octane']];
+    }
+
+    #[DataProvider('roadRunnerLifecycles')]
+    public function test_roadrunner_processes_jobs_through_horizon_commands(string $lifecycle): void
     {
         $this->configureRoadRunnerBinary();
         $port = $this->freePort();
         $this->env['PROPANE_TEST_HTTP_PORT'] = (string) $port;
         $this->env['OCTANE_SERVER'] = 'roadrunner';
+        $this->env['PROPANE_TEST_RR_LIFECYCLE'] = $lifecycle;
         $httpRpc = $this->freePort();
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
         $this->artisan('config:cache')->mustRun();
@@ -263,6 +270,7 @@ final class RuntimeTest extends TestCase
             $terminate = $this->artisan('horizon:terminate', '--wait');
             $this->assertSame(0, $terminate->run(), $terminate->getOutput().$master->getOutput().$master->getErrorOutput());
             $this->assertSame(0, $master->wait());
+            $this->assertSame($lifecycle === 'octane', is_file($this->appPath.'/storage/octane-task-terminated'));
             $this->assertSame(1, $this->artisan('horizon:status')->run());
         } finally {
             if ($master->isRunning()) {
@@ -290,9 +298,11 @@ final class RuntimeTest extends TestCase
         $this->assertSame(0, $nativeQueue->run(), $nativeQueue->getOutput().$nativeQueue->getErrorOutput());
     }
 
-    public function test_queue_work_consumes_selected_roadrunner_jobs_with_laravel_retries(): void
+    #[DataProvider('roadRunnerLifecycles')]
+    public function test_queue_work_consumes_selected_roadrunner_jobs_with_laravel_retries(string $lifecycle): void
     {
         $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_LIFECYCLE'] = $lifecycle;
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
         $this->env['CACHE_STORE'] = 'array';
         $port = $this->freePort();
@@ -313,6 +323,10 @@ final class RuntimeTest extends TestCase
 
             $retry = json_decode(file_get_contents($this->appPath.'/storage/retry'), true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame(2, $retry['attempts']);
+            $this->assertSame((int) file_get_contents($this->appPath.'/storage/retry.first-attempt'), $retry['pid']);
+            $this->assertNull($retry['previousScope']);
+            $this->assertSame($lifecycle === 'octane', $retry['octaneTask']);
+            $this->assertSame($lifecycle === 'octane', is_file($this->appPath.'/storage/octane-task-terminated'));
             $this->assertSame('roadrunner', $retry['connection']);
             $this->assertSame('mail', $retry['queue']);
             $this->assertFileDoesNotExist($this->appPath.'/storage/completed');
@@ -442,7 +456,7 @@ final class RuntimeTest extends TestCase
         $this->assertSame('3', $config['version']);
         $worker = $plugin === 'http'
             ? [PHP_BINARY, 'vendor/bin/roadrunner-worker']
-            : [PHP_BINARY, 'vendor/bin/rr-worker', 'start', '--laravel-path=.'];
+            : [PHP_BINARY, dirname(__DIR__).'/bin/roadrunner-queue.php'];
         $this->assertSame($worker, $config['server']['command']);
 
         return $config;

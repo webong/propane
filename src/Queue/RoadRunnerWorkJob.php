@@ -3,44 +3,58 @@
 namespace Webong\Propane\Queue;
 
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Queue\Job as JobContract;
 use Illuminate\Queue\Jobs\Job;
 use Spiral\RoadRunner\Jobs\Task\ReceivedTaskInterface;
-use Spiral\RoadRunnerLaravel\Queue\RoadRunnerJob;
 
-final class RoadRunnerWorkJob extends RoadRunnerJob
+final class RoadRunnerWorkJob extends Job implements JobContract
 {
+    private readonly array $payload;
+
     private int $delay = 0;
 
     private ?string $failure = null;
 
     public function __construct(Application $app, private readonly ReceivedTaskInterface $task, string $connection)
     {
-        parent::__construct($app, $task);
+        $this->container = $app;
         $this->connectionName = $connection;
         $this->queue = $task->getPipeline();
+        $decoded = json_decode($task->getPayload(), true);
+        $this->payload = is_array($decoded) ? $decoded : [];
     }
 
     public function attempts(): int
     {
-        // The bridge's wire header counts prior attempts. Laravel counts the current one too.
-        return parent::attempts() + 1;
+        // The RoadRunner header counts prior attempts. Laravel counts the current one too.
+        return (int) $this->task->getHeaderLine('attempts') + 1;
     }
 
-    public function fire(): void
+    public function getJobId(): string
     {
-        Job::fire();
+        return $this->task->getId();
+    }
+
+    public function getRawBody(): string
+    {
+        return $this->task->getPayload();
+    }
+
+    public function payload(): array
+    {
+        return $this->payload;
     }
 
     public function release($delay = 0): void
     {
         $this->delay = max(0, $this->secondsUntil($delay));
-        Job::release($delay);
+        parent::release($delay);
     }
 
     protected function failed($e): void
     {
         $this->failure = $e?->getMessage() ?? 'Job was marked as failed manually.';
-        Job::failed($e);
+        parent::failed($e);
     }
 
     public function settle(): void

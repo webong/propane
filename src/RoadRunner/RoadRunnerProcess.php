@@ -23,13 +23,19 @@ final class RoadRunnerProcess
         string $rpc,
         string $environment,
         Closure $output,
+        array $runtime,
         ?string $logLevel = null,
         array $workerEnvironment = [],
         ?Closure $shouldStop = null,
     ): int {
         return $this->process->run(
-            fn () => $this->command($options, $rpc, $logLevel, $workerEnvironment !== []),
-            ['APP_ENV' => $environment, 'APP_BASE_PATH' => base_path(), 'LARAVEL_OCTANE' => '1', ...$workerEnvironment],
+            fn () => $this->command($options, $rpc, $runtime, $logLevel),
+            [
+                'APP_ENV' => $environment,
+                'APP_BASE_PATH' => base_path(),
+                'LARAVEL_OCTANE' => $this->plugin === 'http' ? '1' : false,
+                ...$workerEnvironment,
+            ],
             $output,
             ['rpc' => $rpc, 'consume' => $options['consume'] ?? []],
             $shouldStop,
@@ -56,9 +62,9 @@ final class RoadRunnerProcess
         $this->process->stopChild(SIGTERM);
     }
 
-    private function command(array $options, string $rpc, ?string $logLevel, bool $artisanWorker): array
+    private function command(array $options, string $rpc, array $runtime, ?string $logLevel): array
     {
-        $binary = config('octane.roadrunner.binary');
+        $binary = $runtime['binary'] ?? null;
         if ($binary) {
             $binary = str_starts_with($binary, '/') ? $binary : base_path($binary);
         } else {
@@ -66,23 +72,23 @@ final class RoadRunnerProcess
         }
 
         if ($binary === null || ! is_executable($binary)) {
-            throw new RuntimeException('The RoadRunner binary was not found. Set octane.roadrunner.binary in config/octane.php.');
+            $setting = $this->plugin === 'http' ? 'octane.roadrunner.binary' : 'binary on the RoadRunner queue connection';
+            throw new RuntimeException("The RoadRunner binary was not found. Set $setting or install rr on PATH.");
         }
 
         $config = [
             'version' => '3',
             'rpc' => ['listen' => $rpc],
             'server' => [
-                'command' => $this->workerCommand($artisanWorker),
+                'command' => [PHP_BINARY, $runtime['command']],
                 'relay' => 'pipes',
             ],
             $this->plugin => $options,
         ];
 
         foreach (['endure', 'logs'] as $section) {
-            $value = config('octane.roadrunner.'.$section);
-            if ($value !== null) {
-                $config[$section] = $value;
+            if (isset($runtime[$section])) {
+                $config[$section] = $runtime[$section];
             }
         }
 
@@ -97,16 +103,5 @@ final class RoadRunnerProcess
         $files->replace($path, Yaml::dump($config, 10, 2, Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE), 0600);
 
         return [$binary, '-w', base_path(), '-c', $path, 'serve'];
-    }
-
-    private function workerCommand(bool $artisanWorker): array
-    {
-        if ($artisanWorker) {
-            return [PHP_BINARY, dirname(__DIR__, 2).'/bin/roadrunner-queue.php'];
-        }
-
-        return $this->plugin === 'http'
-            ? [PHP_BINARY, config('octane.roadrunner.command', 'vendor/bin/roadrunner-worker')]
-            : [PHP_BINARY, 'vendor/bin/rr-worker', 'start', '--laravel-path=.'];
     }
 }
