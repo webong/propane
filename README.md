@@ -1,10 +1,10 @@
 # Propane
 
-Run Laravel HTTP and queue workers on Workerman or RoadRunner. Choose your server in Octane, set your queue connection in Laravel, and tune workers with Horizon. Propane generates the RoadRunner configuration when the process starts.
+Propane runs Laravel HTTP and queue workers on Workerman or RoadRunner. Run RoadRunner Jobs with Laravel's `queue:work`, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
 
 ## Install
 
-Propane requires Laravel 13 and a PHP 8.3 or newer CLI with `pcntl` and `posix` on Linux or macOS.
+Propane requires Laravel 13 and PHP 8.3 or newer with `pcntl` and `posix` on Linux or macOS. Install the development version with Composer.
 
 ```sh
 composer require webong/propane:dev-main
@@ -17,11 +17,23 @@ composer config repositories.propane path /path/to/propane
 composer require webong/propane:@dev
 ```
 
-Install an `rr` binary in the app directory or on `PATH` for RoadRunner. Its path can also be set in `config/octane.php` under `roadrunner.binary`.
+Propane installs without a worker runtime. Add the packages for the drivers you use. Propane extends the commands from Octane and Horizon when the app installs those packages. RoadRunner also needs an `rr` binary in the app directory or on `PATH`.
 
 ## Run HTTP with Octane
 
-Set `OCTANE_SERVER=workerman` or `OCTANE_SERVER=roadrunner`. Existing Octane settings and command options control the host, port, workers, and request limits. Use `roadrunner.http` in `config/octane.php` if you want to set RoadRunner-specific HTTP options such as middleware, static files, or RPC. Optional `roadrunner.logs` and `roadrunner.endure` settings apply to both RoadRunner processes.
+For Workerman HTTP, install Octane and Workerman.
+
+```sh
+composer require laravel/octane:^2.26 workerman/workerman:^5.2
+```
+
+For RoadRunner HTTP, install Octane and the RoadRunner PHP HTTP worker.
+
+```sh
+composer require laravel/octane:^2.26 roadrunner/http:^4.2
+```
+
+Set `OCTANE_SERVER=workerman` or `OCTANE_SERVER=roadrunner`. Use Octane settings and command options to set the host, port, worker count, and request limits. Set `roadrunner.binary` in `config/octane.php` to choose the RoadRunner executable. Use `roadrunner.http` for RoadRunner-specific HTTP options such as middleware, static files, or RPC.
 
 ```sh
 php artisan octane:start
@@ -32,12 +44,22 @@ php artisan octane:stop
 
 `octane:start` runs in the foreground. `octane:reload` reloads the workers using the active configuration. The Workerman adapter buffers responses, including streamed responses and file downloads. Use a reverse proxy for Workerman TLS and static assets.
 
+If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octane:reload` needs `roadrunner/goridge` for RPC. `roadrunner/http` normally installs it through its dependencies.
+
 ## Run Laravel queues with Workerman
 
-Set `runner` in `config/horizon.php`, alongside your existing supervisor settings.
+Install Workerman and Horizon in the app to run Workerman queues.
+
+```sh
+composer require laravel/horizon:^5.0 workerman/workerman:^5.2
+```
+
+Set `runner` in `config/horizon.php` alongside any supervisor settings.
 
 ```php
-'runner' => env('HORIZON_RUNNER'),
+return [
+    'runner' => env('HORIZON_RUNNER'),
+];
 ```
 
 ```dotenv
@@ -58,6 +80,12 @@ php artisan horizon:terminate --wait
 Pause and continue apply to this Workerman runner. Termination lets running jobs finish. Workerman polls Redis according to the supervisor's `sleep` setting, which defaults to one second, so an idle worker can respond to lifecycle commands.
 
 ## Run RoadRunner Jobs
+
+Install the RoadRunner Jobs package in each app that dispatches or consumes jobs.
+
+```sh
+composer require roadrunner/jobs:^4.9
+```
 
 For local development, set these values in `.env` and add the connection to `config/queue.php`.
 
@@ -89,7 +117,11 @@ Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish optio
 | `queue` (default) | You want Laravel's standard queue worker lifecycle. | Boots the console kernel and clears scoped bindings between jobs. |
 | `octane` | Your jobs benefit from Octane's per-task sandbox or listeners such as `TaskReceived` and `TaskTerminated`. | The upstream Laravel bridge loads Octane. Each job runs in a cloned application container and triggers Octane's task listeners. |
 
-Set `RR_QUEUE_LIFECYCLE=octane` in `.env` to use the Octane lifecycle.
+To use the Octane lifecycle, install the bridge and set `RR_QUEUE_LIFECYCLE=octane` in `.env`. The bridge also installs `roadrunner/jobs`.
+
+```sh
+composer require roadrunner-php/laravel-bridge:^6.8
+```
 
 The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process.
 
@@ -108,6 +140,8 @@ You can omit the connection name when RoadRunner is the default queue connection
 - `--stop-when-empty` and, where available in Laravel, `--stop-when-empty-for` use the broker counts reported by RoadRunner. The accuracy of these counts depends on the pipeline driver. `--sleep` controls the empty wait and idle checks. Delayed jobs can become available after these commands exit. Use a persistent broker to keep jobs across RoadRunner restarts.
 
 ### Start a worker pool with `horizon`
+
+Install `laravel/horizon` in the app to use these commands with RoadRunner Jobs.
 
 ```sh
 php artisan horizon
@@ -129,7 +163,9 @@ Propane writes separate `.rr.yaml` files under `storage/framework/propane/roadru
 
 ## Queue visibility
 
-A Propane dashboard can read pending, delayed, and reserved counts through Laravel’s queue connections. Workerman uses those same Redis or database connections, and RoadRunner exposes pipeline state through its Jobs API.
+With Horizon installed, run `php artisan horizon:status` to see the queues and their runner status. Read pending, delayed, and reserved counts through Laravel's queue connections. Workerman uses the Redis or database connection directly. The RoadRunner connection reads pipeline counts from the Jobs API.
+
+Install `laravel/horizon` in the app to use Laravel's Redis dashboard. Its job history can include jobs processed by Workerman through Horizon's Redis connection. Use Propane's Artisan commands to check the Workerman supervisor. [Laravel Horizon documentation](https://laravel.com/docs/13.x/horizon)
 
 ## Verify
 

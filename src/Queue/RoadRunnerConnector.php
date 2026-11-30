@@ -13,6 +13,8 @@ final class RoadRunnerConnector implements ConnectorInterface
 {
     public function connect(array $config): Queue
     {
+        RoadRunnerJobs::ensureInstalled();
+
         $queue = $config['queue'] ?? null;
         $options = $config['options'] ?? [];
         if (! is_string($queue) || $queue === '' || ! is_array($options)) {

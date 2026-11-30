@@ -29,6 +29,13 @@ final class RoadRunnerJobs implements QueueRunner
         return $connection['rpc'] ?? config('octane.roadrunner.jobs.rpc') ?? 'tcp://127.0.0.1:6002';
     }
 
+    public static function ensureInstalled(): void
+    {
+        if (! class_exists(Jobs::class)) {
+            throw new RuntimeException('Install roadrunner/jobs to use a RoadRunner queue connection.');
+        }
+    }
+
     public function start(string $environment, Closure $output, ?RoadRunnerWorkSession $session = null): int
     {
         $connection = self::connection($this->connectionName);
@@ -39,6 +46,7 @@ final class RoadRunnerJobs implements QueueRunner
         if ($lifecycle === 'octane' && ! class_exists(OctaneWorker::class)) {
             throw new RuntimeException('Install roadrunner-php/laravel-bridge to use the Octane queue lifecycle.');
         }
+        self::ensureInstalled();
 
         $configured = $connection['jobs'] ?? config('octane.roadrunner.jobs');
         $options = is_array($configured) && ! isset($connection['pipelines'])
@@ -192,6 +200,8 @@ final class RoadRunnerJobs implements QueueRunner
 
     private function jobs(): Jobs
     {
+        self::ensureInstalled();
+
         $rpc = $this->process->rpc();
         if ($rpc === null) {
             throw new RuntimeException('Propane RoadRunner Jobs is not running.');

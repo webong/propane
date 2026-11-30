@@ -4,8 +4,10 @@ namespace Webong\Propane\Http;
 
 use Closure;
 use InvalidArgumentException;
+use RuntimeException;
 use Symfony\Component\Process\Process;
 use Webong\Propane\Process\ForegroundProcess;
+use Workerman\Worker;
 
 final class WorkermanServer
 {
@@ -18,6 +20,10 @@ final class WorkermanServer
 
     public function start(string $host, string $port, string $workers, string $maxRequests, Closure $output): int
     {
+        if (! class_exists(Worker::class)) {
+            throw new RuntimeException('Install workerman/workerman to serve HTTP with Workerman and Octane.');
+        }
+
         $port = filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
         $workers = $workers === 'auto' ? $this->cpuCount() : filter_var($workers, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $maxRequests = filter_var($maxRequests, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);

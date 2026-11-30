@@ -1,6 +1,6 @@
 {
     "name": "webong/propane",
-    "description": "Workerman and RoadRunner for Laravel’s Octane and Horizon commands.",
+    "description": "Workerman and RoadRunner for Laravel HTTP and queue workers.",
     "type": "library",
     "license": "proprietary",
     "require": {
@@ -8,14 +8,24 @@
         "ext-pcntl": "*",
         "ext-posix": "*",
         "laravel/framework": "^13.0",
-        "laravel/octane": "^2.26",
-        "roadrunner-php/laravel-bridge": "^6.7",
-        "workerman/workerman": "^5.2",
         "symfony/yaml": "^7.4 || ^8.0"
     },
     "require-dev": {
         "laravel/horizon": "^5.0",
-        "phpunit/phpunit": "^11.5 || ^12.0"
+        "laravel/octane": "^2.26",
+        "phpunit/phpunit": "^11.5 || ^12.0",
+        "roadrunner-php/laravel-bridge": "^6.8",
+        "roadrunner/http": "^4.2",
+        "roadrunner/jobs": "^4.9",
+        "workerman/workerman": "^5.2"
+    },
+    "suggest": {
+        "laravel/horizon": "Enables the Horizon queue commands for Workerman and RoadRunner.",
+        "laravel/octane": "Enables the Octane HTTP commands and lifecycle hooks.",
+        "roadrunner-php/laravel-bridge": "Enables the Octane lifecycle for RoadRunner Jobs.",
+        "roadrunner/http": "Provides the PHP HTTP worker protocol for RoadRunner HTTP with Octane.",
+        "roadrunner/jobs": "Enables publishing and consuming jobs on RoadRunner queue connections.",
+        "workerman/workerman": "Enables the Workerman HTTP and queue runners."
     },
     "autoload": {
         "psr-4": {

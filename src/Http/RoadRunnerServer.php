@@ -6,6 +6,7 @@ use Closure;
 use InvalidArgumentException;
 use RuntimeException;
 use Spiral\Goridge\RPC\RPC;
+use Spiral\RoadRunner\Http\PSR7Worker;
 use Webong\Propane\RoadRunner\RoadRunnerProcess;
 
 final class RoadRunnerServer
@@ -43,6 +44,9 @@ final class RoadRunnerServer
 
         $runtime = config('octane.roadrunner') ?? [];
         $runtime['command'] ??= 'vendor/bin/roadrunner-worker';
+        if ($runtime['command'] === 'vendor/bin/roadrunner-worker' && ! class_exists(PSR7Worker::class)) {
+            throw new RuntimeException('Install roadrunner/http to serve HTTP with RoadRunner and Octane.');
+        }
 
         return $this->process->start($options, $rpc, app()->environment(), $output, $runtime, $logLevel);
     }
@@ -57,6 +61,10 @@ final class RoadRunnerServer
         $rpc = $this->process->rpc();
         if ($rpc === null) {
             return false;
+        }
+
+        if (! class_exists(RPC::class)) {
+            throw new RuntimeException('Install roadrunner/goridge to reload the RoadRunner HTTP worker pool.');
         }
 
         if (RPC::create($rpc)->call('resetter.Reset', 'http') !== true) {

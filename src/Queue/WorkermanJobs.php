@@ -5,6 +5,7 @@ namespace Webong\Propane\Queue;
 use Closure;
 use RuntimeException;
 use Webong\Propane\Process\ForegroundProcess;
+use Workerman\Worker;
 
 final class WorkermanJobs implements QueueRunner
 {
@@ -20,6 +21,10 @@ final class WorkermanJobs implements QueueRunner
 
     public function start(string $environment, Closure $output): int
     {
+        if (! class_exists(Worker::class)) {
+            throw new RuntimeException('Install workerman/workerman to run Laravel queues with Workerman.');
+        }
+
         $supervisors = $this->supervisors($environment);
         $options = array_column($supervisors, 'options');
         $pauseFile = $this->directory.'/workerman-jobs-'.bin2hex(random_bytes(8)).'.paused';

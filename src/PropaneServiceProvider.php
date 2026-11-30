@@ -30,7 +30,6 @@ final class PropaneServiceProvider extends ServiceProvider
             $this->app->extend(LoggerInterface::class, static fn (LoggerInterface $logger, $app) => $logger instanceof RpcLogger ? $app->make('log') : $logger);
         }
 
-        $managesJobs = RoadRunnerJobs::managesDefaultConnection();
         $hasRoadRunnerConnection = in_array('roadrunner', array_column(config('queue.connections', []), 'driver'), true);
         if ($hasRoadRunnerConnection) {
             $this->app->booted(function (): void {
@@ -42,25 +41,30 @@ final class PropaneServiceProvider extends ServiceProvider
             return;
         }
 
-        // Octane and Horizon resolve their commands through Laravel's container.
-        $this->app->bind(Octane\StartCommand::class, StartServer::class);
-        $this->app->bind(Octane\ReloadCommand::class, ReloadServer::class);
-        $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
-        $this->app->bind(Octane\StopCommand::class, StopServer::class);
+        if (class_exists(Octane\StartCommand::class)) {
+            $this->app->bind(Octane\StartCommand::class, StartServer::class);
+            $this->app->bind(Octane\ReloadCommand::class, ReloadServer::class);
+            $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
+            $this->app->bind(Octane\StopCommand::class, StopServer::class);
+        }
         if ($hasRoadRunnerConnection) {
             $this->app->extend(WorkCommand::class, static fn ($command, $app) => new WorkQueue($app['queue.worker'], $app['cache.store']));
         }
 
+        if (! class_exists(Horizon\HorizonCommand::class)) {
+            return;
+        }
+
         if (config('horizon.runner') === 'workerman') {
             $this->app->bind(QueueRunner::class, WorkermanJobs::class);
-            $this->registerJobsCommands('Workerman');
-        } elseif ($managesJobs) {
+            $this->bindHorizonCommands('Workerman');
+        } elseif (RoadRunnerJobs::managesDefaultConnection()) {
             $this->app->bind(QueueRunner::class, RoadRunnerJobs::class);
-            $this->registerJobsCommands('RoadRunner Jobs');
+            $this->bindHorizonCommands('RoadRunner Jobs');
         }
     }
 
-    private function registerJobsCommands(string $runner): void
+    private function bindHorizonCommands(string $runner): void
     {
         $commands = [
             Horizon\HorizonCommand::class => ['horizon {--environment= : The environment name}', "Start $runner in the foreground"],
@@ -73,7 +77,5 @@ final class PropaneServiceProvider extends ServiceProvider
         foreach ($commands as $command => [$signature, $description]) {
             $this->app->bind($command, static fn () => new ManageJobs($signature, $description));
         }
-
-        $this->commands(array_keys($commands));
     }
 }

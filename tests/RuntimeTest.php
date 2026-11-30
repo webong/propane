@@ -284,6 +284,18 @@ final class RuntimeTest extends TestCase
         }
     }
 
+    public function test_queue_only_app_leaves_add_on_commands_to_their_providers(): void
+    {
+        file_put_contents($this->appPath.'/composer.json', json_encode([
+            'extra' => ['laravel' => ['dont-discover' => ['laravel/horizon', 'laravel/octane', 'roadrunner-php/laravel-bridge']]],
+        ], JSON_THROW_ON_ERROR));
+
+        $commands = $this->artisan('list', '--raw')->mustRun()->getOutput();
+
+        $this->assertMatchesRegularExpression('/^queue:work\s/m', $commands);
+        $this->assertDoesNotMatchRegularExpression('/^(horizon|octane)(:|\s)/m', $commands);
+    }
+
     public function test_providers_leave_native_command_routes_available(): void
     {
         $this->env['QUEUE_CONNECTION'] = 'redis';
