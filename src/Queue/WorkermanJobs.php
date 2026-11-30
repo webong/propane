@@ -52,6 +52,17 @@ final class WorkermanJobs implements QueueRunner
             'wait' => max(60, 5 + max(array_column($options, '--timeout'))),
         ];
         $pauseFile = $this->directory.'/workerman-jobs-'.bin2hex(random_bytes(8)).'.paused';
+        $pools = array_map(static function (array $supervisor): array {
+            $options = $supervisor['options'];
+            $connection = $options['connection'];
+
+            return [
+                'name' => $supervisor['name'],
+                'connection' => $connection,
+                'queues' => $options['--queue'] ?? (config('queue.connections', [])[$connection]['queue'] ?? 'default'),
+                'workers' => $supervisor['workers'],
+            ];
+        }, $supervisors);
         $command = [
             PHP_BINARY,
             dirname(__DIR__, 2).'/bin/workerman-queue.php',
@@ -66,7 +77,7 @@ final class WorkermanJobs implements QueueRunner
         try {
             $environment = $this->standalone ? ['APP_ENV' => app()->environment()] : [];
 
-            return $this->process->run($command, $environment, $output, ['pause' => $pauseFile] + $metadata);
+            return $this->process->run($command, $environment, $output, ['pause' => $pauseFile, 'pools' => $pools] + $metadata);
         } finally {
             if ($this->standalone) {
                 (new Filesystem)->deleteDirectory($this->directory);
@@ -74,6 +85,29 @@ final class WorkermanJobs implements QueueRunner
                 unlink($pauseFile);
             }
         }
+    }
+
+    public static function runningPools(): array
+    {
+        $directory = storage_path('framework/propane');
+        $paths = [$directory.'/workerman-jobs.json', ...(glob($directory.'/workerman-workers/*/workerman-jobs.json') ?: [])];
+        $pools = [];
+        foreach ($paths as $path) {
+            $state = (new ForegroundProcess($path))->state();
+            if ($state === null || $state['pid'] !== (int) @file_get_contents(dirname($path).'/workerman-jobs.pid')) {
+                continue;
+            }
+
+            $pause = $state['metadata']['pause'];
+            clearstatcache(true, $pause);
+            $pools[] = [
+                'pid' => $state['pid'],
+                'status' => is_file($pause) ? 'paused' : 'running',
+                'supervisors' => $state['metadata']['pools'] ?? [],
+            ];
+        }
+
+        return $pools;
     }
 
     public function status(): array

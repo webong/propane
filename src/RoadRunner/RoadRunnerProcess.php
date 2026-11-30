@@ -27,6 +27,7 @@ final class RoadRunnerProcess
         ?string $logLevel = null,
         array $workerEnvironment = [],
         ?Closure $shouldStop = null,
+        array $metadata = [],
     ): int {
         return $this->process->run(
             fn () => $this->command($options, $rpc, $runtime, $logLevel),
@@ -37,9 +38,14 @@ final class RoadRunnerProcess
                 ...$workerEnvironment,
             ],
             $output,
-            ['rpc' => $rpc, 'consume' => $options['consume'] ?? []],
+            ['rpc' => $rpc, 'consume' => $options['consume'] ?? []] + $metadata,
             $shouldStop,
         );
+    }
+
+    public function state(): ?array
+    {
+        return $this->process->state();
     }
 
     public function rpc(): ?string

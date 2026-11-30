@@ -7,6 +7,11 @@ use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Horizon\Console as Horizon;
+use Laravel\Horizon\Contracts\MetricsRepository;
+use Laravel\Horizon\Contracts\WorkloadRepository;
+use Laravel\Horizon\HorizonServiceProvider;
+use Laravel\Horizon\Http\Controllers\DashboardStatsController;
+use Laravel\Horizon\Http\Controllers\MasterSupervisorController;
 use Laravel\Octane\Commands as Octane;
 use Psr\Log\LoggerInterface;
 use RoadRunner\PsrLogger\RpcLogger;
@@ -17,6 +22,11 @@ use Webong\Propane\Console\StartServer;
 use Webong\Propane\Console\StatusServer;
 use Webong\Propane\Console\StopServer;
 use Webong\Propane\Console\WorkQueue;
+use Webong\Propane\Horizon\DashboardMasters;
+use Webong\Propane\Horizon\DashboardStats;
+use Webong\Propane\Horizon\RunnerStatus;
+use Webong\Propane\Horizon\TrackJobs;
+use Webong\Propane\Horizon\Workload;
 use Webong\Propane\Queue\QueueRunner;
 use Webong\Propane\Queue\RoadRunnerConnector;
 use Webong\Propane\Queue\RoadRunnerJobs;
@@ -26,6 +36,23 @@ final class PropaneServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        $this->app->booted(function (): void {
+            if ($this->app->providerIsLoaded(HorizonServiceProvider::class)) {
+                $this->app->singleton(TrackJobs::class);
+                $this->app['events']->subscribe(TrackJobs::class);
+                $this->app->extend(WorkloadRepository::class, static fn ($native, $app) => new Workload(
+                    $native,
+                    $app['queue'],
+                    $app->make(MetricsRepository::class),
+                    $app->make(RunnerStatus::class),
+                ));
+                $this->app->extend(DashboardStatsController::class, static fn ($native, $app) => $native::class === DashboardStatsController::class
+                    ? $app->make(DashboardStats::class) : $native);
+                $this->app->extend(MasterSupervisorController::class, static fn ($native, $app) => $native::class === MasterSupervisorController::class
+                    ? $app->make(DashboardMasters::class) : $native);
+            }
+        });
+
         if ($this->app->providerIsLoaded(LoggerServiceProvider::class) && ! Env::get('RR_MODE') && ! Env::get('RR_RPC')) {
             $this->app->extend(LoggerInterface::class, static fn (LoggerInterface $logger, $app) => $logger instanceof RpcLogger ? $app->make('log') : $logger);
         }

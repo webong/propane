@@ -188,11 +188,13 @@ Pause and continue control the consumed pipelines. Dispatching to a paused pipel
 
 Propane writes separate `.rr.yaml` files under `storage/framework/propane/roadrunner-http` and `storage/framework/propane/roadrunner-jobs`. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
 
-## Queue visibility
+## Queue dashboard
 
-With Horizon installed, run `php artisan horizon:status` to see the queues and their runner status. Read pending, delayed, and reserved counts through Laravel's queue connections. Workerman uses the Redis or database connection directly. The RoadRunner connection reads pipeline counts from the Jobs API.
+Install and configure Laravel Horizon, including its Redis connection, then open its normal dashboard. Database and RoadRunner jobs appear in Horizon's **Pending Jobs**, **Completed Jobs**, and **Failed Jobs** pages. Redis queues use Horizon's existing tracking. Horizon stores history and metrics in Redis even when jobs are delivered through another driver.
 
-Install `laravel/horizon` in the app to use Laravel's Redis dashboard. Its job history can include jobs processed by Workerman through Horizon's Redis connection. Use Propane's Artisan commands to check the Workerman supervisor. [Laravel Horizon documentation](https://laravel.com/docs/13.x/horizon)
+**Dashboard** shows pending workload for configured database queues and RoadRunner pipelines, plus Redis queues served by Workerman. Worker status comes from Propane runners visible to the web process on the same host, whether started with `horizon` or `queue:work`. Workerman displays configured worker slots. RoadRunner displays its live PHP worker count and shares that pool across its pipelines.
+
+Job history begins when the integration observes a Laravel job being queued or executed. Use Horizon's `horizon:snapshot` schedule to collect chart data. [Laravel Horizon documentation](https://laravel.com/docs/13.x/horizon)
 
 ## Verify
 

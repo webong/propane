@@ -7,6 +7,7 @@ use RuntimeException;
 use Spiral\Goridge\RPC\Codec\ProtobufCodec;
 use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Jobs\Jobs;
+use Spiral\RoadRunner\WorkerPool;
 use Spiral\RoadRunnerLaravel\OctaneWorker;
 use Webong\Propane\RoadRunner\RoadRunnerProcess;
 
@@ -100,7 +101,38 @@ final class RoadRunnerJobs implements QueueRunner
                 ...($session?->environment() ?? ['PROPANE_ROADRUNNER_QUEUE_WORK' => false]),
             ],
             shouldStop: $session?->monitor(RPC::create($rpc, new ProtobufCodec)),
+            metadata: ['connection' => $this->connectionName ?? config('queue.default')],
         );
+    }
+
+    public function runningPool(): ?array
+    {
+        $state = $this->process->state();
+        if ($state === null || ! isset($state['metadata']['connection'])) {
+            return null;
+        }
+
+        $queues = $state['metadata']['consume'];
+        $paused = $queues !== [];
+        $pipelineStatus = array_column($this->status(), 1, 0);
+        foreach ($queues as $queue) {
+            if (($pipelineStatus[$queue] ?? null) !== 'Paused') {
+                $paused = false;
+                break;
+            }
+        }
+        $workers = (new WorkerPool(RPC::create($state['metadata']['rpc'])))->countWorkers('jobs');
+
+        return [
+            'pid' => $state['pid'],
+            'status' => $paused ? 'paused' : 'running',
+            'supervisors' => [[
+                'name' => 'jobs',
+                'connection' => $state['metadata']['connection'],
+                'queues' => implode(',', $queues),
+                'workers' => $workers,
+            ]],
+        ];
     }
 
     public function status(): array

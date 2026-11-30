@@ -4,6 +4,8 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
+use Laravel\Horizon\Horizon;
+use Laravel\Horizon\HorizonServiceProvider;
 use Laravel\Octane\Events\TaskReceived;
 use Laravel\Octane\Events\TaskTerminated;
 use Webong\Propane\PropaneServiceProvider;
@@ -37,11 +39,15 @@ $app = Application::configure(basePath: dirname(__DIR__))
 
             return ['queued' => true];
         });
-    })->withExceptions()->create();
+    })->withMiddleware()->withExceptions()->create();
 
 $app->scoped('propane.test.queue-scope', static fn () => new \stdClass);
 
 $app->booted(static function () use ($app): void {
+    if ($app->providerIsLoaded(HorizonServiceProvider::class)) {
+        Horizon::auth(static fn (Request $request): bool => $request->header('X-Propane-Test') === 'show-dashboard');
+    }
+
     $app['events']->listen(TaskReceived::class, static function (TaskReceived $event): void {
         $event->sandbox->instance('propane.test.octane-task', true);
     });

@@ -70,6 +70,20 @@ final class RoadRunnerQueue extends Queue implements QueueContract
         return (int) $this->stats($queue)->getReserved();
     }
 
+    public function pipelineCounts(): array
+    {
+        $counts = [];
+        foreach ($this->pipelineStats()->getStats() as $stat) {
+            $counts[$stat->getPipeline()] = [
+                'pending' => max(0, $stat->getActive()),
+                'delayed' => max(0, $stat->getDelayed()),
+                'reserved' => max(0, $stat->getReserved()),
+            ];
+        }
+
+        return $counts;
+    }
+
     public function creationTimeOfOldestPendingJob($queue = null): ?int
     {
         return null;
@@ -147,13 +161,17 @@ final class RoadRunnerQueue extends Queue implements QueueContract
     private function stats(?string $queue): Stat
     {
         $queue ??= $this->defaultQueue;
-        $stats = $this->rpc->call('jobs.Stat', new Stats, Stats::class);
-        foreach ($stats->getStats() as $stat) {
+        foreach ($this->pipelineStats()->getStats() as $stat) {
             if ($stat->getPipeline() === $queue) {
                 return $stat;
             }
         }
 
         return new Stat;
+    }
+
+    private function pipelineStats(): Stats
+    {
+        return $this->rpc->call('jobs.Stat', new Stats, Stats::class);
     }
 }

@@ -18,6 +18,7 @@ final class RuntimeTest extends TestCase
         'APP_DEBUG' => 'true',
         'APP_KEY' => 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
         'OCTANE_SERVER' => 'workerman',
+        'SESSION_DRIVER' => 'array',
     ];
 
     protected function setUp(): void
@@ -26,9 +27,14 @@ final class RuntimeTest extends TestCase
         $files = new Filesystem;
         $files->copyDirectory(__DIR__.'/Fixtures/app', $this->appPath);
         $files->ensureDirectoryExists($this->appPath.'/bootstrap/cache');
-        $files->ensureDirectoryExists($this->appPath.'/storage/framework');
+        $files->ensureDirectoryExists($this->appPath.'/storage/framework/views');
         $files->ensureDirectoryExists($this->appPath.'/public');
         symlink(dirname(__DIR__).'/vendor', $this->appPath.'/vendor');
+
+        if (($redisPort = getenv('PROPANE_TEST_REDIS_PORT')) !== false && extension_loaded('redis')) {
+            $this->env['REDIS_PORT'] = $redisPort;
+            $this->env['HORIZON_PREFIX'] = basename($this->appPath).':horizon:';
+        }
     }
 
     protected function tearDown(): void
@@ -133,6 +139,14 @@ final class RuntimeTest extends TestCase
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/first'));
             usleep(1_200_000);
             $this->assertFileDoesNotExist($this->appPath.'/storage/first');
+            if (isset($this->env['REDIS_PORT'])) {
+                $stats = $this->horizonJson($port, 'stats');
+                $this->assertSame('paused', $stats['status']);
+                $this->assertSame(1, $stats['pausedMasters']);
+                $workload = array_column($this->horizonJson($port, 'workload'), null, 'name')[$connection.':default,mail'];
+                $this->assertSame(1, $workload['length']);
+                $this->assertSame(1, $workload['processes']);
+            }
 
             $this->artisan('horizon:continue')->mustRun();
             $first = $this->readQueueProbe($master, 'first');
@@ -221,6 +235,91 @@ final class RuntimeTest extends TestCase
         $this->assertFileDoesNotExist($this->appPath.'/storage/second');
         $this->artisan('queue:work', '--queue=mail', '--stop-when-empty', '--sleep=0')->mustRun();
         $this->assertFileExists($this->appPath.'/storage/second');
+    }
+
+    public function test_native_horizon_pages_track_workerman_database_jobs(): void
+    {
+        if (! isset($this->env['REDIS_PORT'])) {
+            $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT to exercise Horizon’s Redis repositories.');
+        }
+
+        $this->env['QUEUE_CONNECTION'] = 'database';
+        $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
+        $this->env['PROPANE_TEST_FAILED_JOBS'] = 'database-uuids';
+        $this->env['PROPANE_TEST_HORIZON_PATH'] = 'operations/queues';
+        $this->env['PROPANE_TEST_HORIZON_DOMAIN'] = '127.0.0.1';
+        $this->env['DB_CONNECTION'] = 'sqlite';
+        $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
+        $this->env['CACHE_STORE'] = 'array';
+        touch($this->env['DB_DATABASE']);
+
+        $this->artisan('make:queue-table')->mustRun();
+        $this->artisan('make:queue-failed-table')->mustRun();
+        $this->artisan('migrate', '--force')->mustRun();
+        $this->artisan('config:cache')->mustRun();
+        $this->artisan('route:cache')->mustRun();
+
+        $port = $this->freePort();
+        $http = $this->artisan('serve', '--host=127.0.0.1', '--port='.$port);
+        $worker = $this->artisan('queue:work', 'database', '--queue=mail', '--tries=1', '--max-jobs=2');
+        $http->start();
+
+        try {
+            [$home, $headers] = $this->await($http, fn () => $this->horizonRequest($port, 'dashboard'));
+            $this->assertStringContainsString('200 OK', $headers[0]);
+            $this->assertStringContainsString('<router-view></router-view>', $home);
+            $this->assertStringNotContainsString('panel=propane-queues', $home);
+
+            [, $headers] = $this->horizonRequest($port, 'api/jobs/pending', authorized: false);
+            $this->assertStringContainsString('403 Forbidden', $headers[0]);
+
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
+            $pending = $this->horizonJson($port, 'jobs/pending');
+            $this->assertSame(2, $pending['total']);
+            $this->assertSame(['database', 'database'], array_column($pending['jobs'], 'connection'));
+            $this->assertSame(['mail', 'mail'], array_column($pending['jobs'], 'queue'));
+
+            $worker->start();
+            $this->await($worker, fn () => is_file($this->appPath.'/storage/drain.started'));
+            $stats = $this->horizonJson($port, 'stats');
+            $this->assertSame('running', $stats['status']);
+            $this->assertSame(1, $stats['processes']);
+            $master = array_values($this->horizonJson($port, 'masters'))[0];
+            $this->assertStringStartsWith('Workerman ', $master['name']);
+            $this->assertSame('mail', $master['supervisors'][0]['options']['queue']);
+            $workload = array_column($this->horizonJson($port, 'workload'), null, 'name')['database:default,mail'];
+            $this->assertSame(1, $workload['length']);
+            $this->assertSame(1, $workload['processes']);
+
+            touch($this->appPath.'/storage/drain.release');
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+            $this->assertSame(0, $this->horizonJson($port, 'jobs/pending')['total']);
+            $completed = $this->horizonJson($port, 'jobs/completed');
+            $this->assertSame(1, $completed['total']);
+            $this->assertSame('completed', $completed['jobs'][0]['status']);
+            $failed = $this->horizonJson($port, 'jobs/failed');
+            $this->assertSame(1, $failed['total']);
+            $this->assertSame('failed', $failed['jobs'][0]['status']);
+            $this->assertStringContainsString('Retry the queue probe.', $failed['jobs'][0]['exception']);
+            $this->assertSame('inactive', $this->horizonJson($port, 'stats')['status']);
+
+            $this->artisan('horizon:snapshot')->mustRun();
+            $metrics = $this->horizonJson($port, 'metrics/queues/mail');
+            $this->assertSame(1, $metrics[0]['throughput']);
+
+            $failedId = $failed['jobs'][0]['id'];
+            $this->retryHorizonJob($failedId);
+            $workload = array_column($this->horizonJson($port, 'workload'), null, 'name')['database:default,mail'];
+            $this->assertSame(1, $workload['length']);
+            $this->artisan('queue:work', 'database', '--queue=mail', '--tries=1', '--once')->mustRun();
+            $retried = $this->horizonJson($port, 'jobs/failed/'.$failedId);
+            $this->assertSame('failed', $retried['retried_by'][0]['status']);
+        } finally {
+            touch($this->appPath.'/storage/drain.release');
+            $worker->stop(5);
+            $http->stop(5);
+        }
     }
 
     public function test_roadrunner_serves_http_with_yaml_generated_from_octane_config(): void
@@ -313,6 +412,37 @@ final class RuntimeTest extends TestCase
             $this->assertStringContainsString('Publishing only', $status);
             $this->assertSame('processed', $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/completed')));
             $this->assertSame(['queued' => true, 'delayed' => 1], $this->request($port, 'dispatch', '/enqueue-delayed'));
+            if (isset($this->env['REDIS_PORT'])) {
+                $completed = $this->await($master, fn () => $this->horizonJson($port, 'jobs/completed')['jobs'] ?: null);
+                $this->assertSame('roadrunner', $completed[0]['connection']);
+                $pending = $this->horizonJson($port, 'jobs/pending');
+                $this->assertSame(1, $pending['total']);
+                $this->assertSame('default', $pending['jobs'][0]['queue']);
+                $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
+                $failed = $this->await($master, fn () => $this->horizonJson($port, 'jobs/failed')['jobs'] ?: null);
+                $this->assertSame('roadrunner', $failed[0]['connection']);
+                $this->assertSame('mail', $failed[0]['queue']);
+                $stats = $this->horizonJson($port, 'stats');
+                $this->assertSame('running', $stats['status']);
+                $this->assertSame(2, $stats['processes']);
+                $rows = $this->horizonJson($port, 'workload');
+                $workload = current(array_filter($rows, static fn (array $row): bool => str_starts_with($row['name'], 'roadrunner:')));
+                $this->assertSame(2, $workload['processes']);
+                $this->assertContains('publish-only', array_column($workload['split_queues'], 'name'));
+                $this->assertContains('default', $this->horizonJson($port, 'metrics/queues'));
+
+                $failedId = $failed[0]['id'];
+                $this->artisan('horizon:pause')->mustRun();
+                $this->retryHorizonJob($failedId);
+                $retry = $this->horizonJson($port, 'jobs/failed/'.$failedId)['retried_by'][0];
+                $this->assertSame('pending', $retry['status']);
+                $this->assertSame('paused', $this->horizonJson($port, 'stats')['status']);
+                $this->artisan('horizon:continue')->mustRun();
+                $this->await($master, fn () => $this->horizonJson($port, 'jobs/failed/'.$failedId)['retried_by'][0]['status'] === 'failed');
+                $retried = $this->horizonJson($port, 'jobs/failed/'.$retry['id']);
+                $this->assertSame('roadrunner', $retried['connection']);
+                $this->assertSame('mail', $retried['queue']);
+            }
             $this->artisan('horizon:terminate')->mustRun();
             $terminate = $this->artisan('horizon:terminate', '--wait');
             $this->assertSame(0, $terminate->run(), $terminate->getOutput().$master->getOutput().$master->getErrorOutput());
@@ -341,6 +471,10 @@ final class RuntimeTest extends TestCase
 
         $this->assertMatchesRegularExpression('/^queue:work\s/m', $commands);
         $this->assertDoesNotMatchRegularExpression('/^(horizon|octane)(:|\s)/m', $commands);
+
+        $routes = $this->artisan('route:list', '--json')->mustRun()->getOutput();
+        $this->assertStringNotContainsString('horizon.index', $routes);
+        $this->assertStringNotContainsString('propane/queues', $routes);
     }
 
     public function test_providers_leave_native_command_routes_available(): void
@@ -547,6 +681,47 @@ final class RuntimeTest extends TestCase
         $body = @file_get_contents("http://127.0.0.1:$port$path", context: $context);
 
         return $body === false ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function horizonJson(int $port, string $endpoint): array
+    {
+        [$body, $headers] = $this->horizonRequest($port, 'api/'.$endpoint);
+        $this->assertStringContainsString('200 OK', $headers[0], substr(strip_tags($body), 0, 600));
+
+        return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function retryHorizonJob(string $id): void
+    {
+        $script = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $request = Illuminate\Http\Request::create($argv[1], 'POST', server: ['HTTP_X_PROPANE_TEST' => 'show-dashboard']);
+            $response = $app->make(Illuminate\Contracts\Http\Kernel::class)->handle($request);
+            if ($response->getStatusCode() !== 200) {
+                fwrite(STDERR, 'Unexpected retry status: '.$response->getStatusCode());
+                exit(1);
+            }
+            PHP;
+        $prefix = $this->env['PROPANE_TEST_HORIZON_PATH'] ?? 'horizon';
+        (new Process([PHP_BINARY, '-r', $script, 'http://127.0.0.1/'.$prefix.'/api/jobs/retry/'.$id], $this->appPath, $this->env))->mustRun();
+    }
+
+    private function horizonRequest(int $port, string $path, bool $authorized = true): ?array
+    {
+        $headers = $authorized ? "Connection: close\r\nX-Propane-Test: show-dashboard" : 'Connection: close';
+        $context = stream_context_create(['http' => ['header' => $headers, 'ignore_errors' => true, 'timeout' => 2]]);
+        $prefix = $this->env['PROPANE_TEST_HORIZON_PATH'] ?? 'horizon';
+        $stream = @fopen("http://127.0.0.1:$port/$prefix/$path", 'r', context: $context);
+        if ($stream === false) {
+            return null;
+        }
+
+        try {
+            return [stream_get_contents($stream), stream_get_meta_data($stream)['wrapper_data']];
+        } finally {
+            fclose($stream);
+        }
     }
 
     private function await(Process $process, Closure $read): mixed

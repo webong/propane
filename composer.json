@@ -20,7 +20,7 @@
         "workerman/workerman": "^5.2"
     },
     "suggest": {
-        "laravel/horizon": "Enables the Horizon queue commands for Workerman and RoadRunner.",
+        "laravel/horizon": "Enables Horizon's queue dashboard and commands for Workerman and RoadRunner.",
         "laravel/octane": "Enables the Octane HTTP commands and lifecycle hooks.",
         "roadrunner-php/laravel-bridge": "Enables the Octane lifecycle for RoadRunner Jobs.",
         "roadrunner/http": "Provides the PHP HTTP worker protocol for RoadRunner HTTP with Octane.",

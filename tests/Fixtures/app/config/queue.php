@@ -24,5 +24,9 @@ return [
             'retry_after' => 90,
         ],
     ],
-    'failed' => ['driver' => 'null'],
+    'failed' => [
+        'driver' => env('PROPANE_TEST_FAILED_JOBS', 'null'),
+        'database' => env('DB_CONNECTION', 'sqlite'),
+        'table' => 'failed_jobs',
+    ],
 ];
