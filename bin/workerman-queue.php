@@ -4,6 +4,7 @@ use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Queue\Events\Looping;
 use Symfony\Component\Console\Output\ConsoleOutput;
+use Webong\Propane\Queue\WorkermanJobs;
 use Workerman\Events\Select;
 use Workerman\Worker;
 
@@ -13,6 +14,19 @@ require $basePath.'/vendor/autoload.php';
 Worker::$pidFile = $pidFile;
 Worker::$logFile = dirname($pidFile).'/workerman-jobs.log';
 Worker::$eventLoopClass = Select::class;
+
+if (($argv[6] ?? null) === '1') {
+    // Propagate Laravel's exit status when the standalone worker exits.
+    $exitCode = 0;
+    Worker::$outputStream = STDERR;
+    Worker::$onWorkerExit = static function (Worker $worker, int $status) use (&$exitCode): void {
+        $exitCode = pcntl_wifexited($status) ? pcntl_wexitstatus($status) : 128 + pcntl_wtermsig($status);
+        Worker::stopAll();
+    };
+    Worker::$onMasterStop = static function () use (&$exitCode): never {
+        exit($exitCode);
+    };
+}
 
 foreach (json_decode($supervisors, true, flags: JSON_THROW_ON_ERROR) as $supervisor) {
     $worker = new Worker;
@@ -50,6 +64,7 @@ foreach (json_decode($supervisors, true, flags: JSON_THROW_ON_ERROR) as $supervi
         });
 
         $kernel = $app->make(Kernel::class);
+        $app->instance(WorkermanJobs::WORKER_CONTEXT, true);
         $kernel->bootstrap();
 
         if ($stopping) {

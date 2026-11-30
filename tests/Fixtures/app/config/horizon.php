@@ -13,7 +13,7 @@ return [
     ],
     'environments' => [
         'testing' => [
-            'supervisor-1' => ['maxProcesses' => env('HORIZON_RUNNER') === 'workerman' ? 1 : 2],
+            'supervisor-1' => ['maxProcesses' => in_array('workerman', [env('HORIZON_RUNNER'), env('PROPANE_TEST_DATABASE_RUNNER')], true) ? 1 : 2],
         ],
     ],
 ];

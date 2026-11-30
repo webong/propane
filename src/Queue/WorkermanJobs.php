@@ -3,30 +3,54 @@
 namespace Webong\Propane\Queue;
 
 use Closure;
+use Illuminate\Filesystem\Filesystem;
 use RuntimeException;
 use Webong\Propane\Process\ForegroundProcess;
 use Workerman\Worker;
 
 final class WorkermanJobs implements QueueRunner
 {
+    public const WORKER_CONTEXT = 'propane.workerman.queue-worker';
+
     private readonly ForegroundProcess $process;
 
     private readonly string $directory;
 
-    public function __construct()
+    public function __construct(private readonly bool $standalone = false)
     {
-        $this->directory = storage_path('framework/propane');
+        $this->directory = $standalone
+            ? storage_path('framework/propane/workerman-workers/'.bin2hex(random_bytes(8)))
+            : storage_path('framework/propane');
         $this->process = new ForegroundProcess($this->directory.'/workerman-jobs.json');
     }
 
     public function start(string $environment, Closure $output): int
     {
-        if (! class_exists(Worker::class)) {
-            throw new RuntimeException('Install workerman/workerman to run Laravel queues with Workerman.');
+        $this->ensureInstalled();
+
+        return $this->run($this->supervisors($environment), $output);
+    }
+
+    public function work(array $options, Closure $output): int
+    {
+        $this->ensureInstalled();
+
+        $connection = $options['connection'];
+        $definition = config('queue.connections', [])[$connection] ?? [];
+        if (! $this->canWorkConnection($definition)) {
+            throw new RuntimeException("Workerman needs a Laravel worker connection. Check queue connection [$connection].");
         }
 
-        $supervisors = $this->supervisors($environment);
+        return $this->run([['name' => $options['--name'], 'workers' => 1, 'options' => $options]], $output);
+    }
+
+    private function run(array $supervisors, Closure $output): int
+    {
         $options = array_column($supervisors, 'options');
+        $metadata = $this->standalone ? [] : [
+            'queues' => array_map(fn ($option) => $option['connection'].':'.$option['--queue'], $options),
+            'wait' => max(60, 5 + max(array_column($options, '--timeout'))),
+        ];
         $pauseFile = $this->directory.'/workerman-jobs-'.bin2hex(random_bytes(8)).'.paused';
         $command = [
             PHP_BINARY,
@@ -36,16 +60,17 @@ final class WorkermanJobs implements QueueRunner
             $this->directory.'/workerman-jobs.pid',
             $pauseFile,
             json_encode($supervisors, JSON_THROW_ON_ERROR),
+            $this->standalone ? '1' : '0',
         ];
 
         try {
-            return $this->process->run($command, [], $output, [
-                'pause' => $pauseFile,
-                'queues' => array_map(fn ($option) => $option['connection'].':'.$option['--queue'], $options),
-                'wait' => max(60, 5 + max(array_column($options, '--timeout'))),
-            ]);
+            $environment = $this->standalone ? ['APP_ENV' => app()->environment()] : [];
+
+            return $this->process->run($command, $environment, $output, ['pause' => $pauseFile] + $metadata);
         } finally {
-            if (is_file($pauseFile)) {
+            if ($this->standalone) {
+                (new Filesystem)->deleteDirectory($this->directory);
+            } elseif (is_file($pauseFile)) {
                 unlink($pauseFile);
             }
         }
@@ -111,7 +136,7 @@ final class WorkermanJobs implements QueueRunner
 
             $connection = $supervisor['connection'] ?? config('queue.default');
             $definition = $connections[$connection] ?? [];
-            if (! isset($definition['driver']) || in_array($definition['driver'], ['sync', 'null', 'deferred', 'background', 'roadrunner'], true)) {
+            if (! $this->canWorkConnection($definition)) {
                 throw new RuntimeException("Workerman needs a Laravel worker connection for supervisor [$name]. Check queue connection [$connection].");
             }
 
@@ -142,5 +167,17 @@ final class WorkermanJobs implements QueueRunner
         }
 
         return $supervisors;
+    }
+
+    private function ensureInstalled(): void
+    {
+        if (! class_exists(Worker::class)) {
+            throw new RuntimeException('Install workerman/workerman to run Laravel queues with Workerman.');
+        }
+    }
+
+    private function canWorkConnection(array $definition): bool
+    {
+        return isset($definition['driver']) && ! in_array($definition['driver'], ['sync', 'null', 'deferred', 'background', 'roadrunner'], true);
     }
 }

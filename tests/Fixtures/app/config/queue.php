@@ -16,7 +16,13 @@ return [
             ],
         ],
         'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'default', 'block_for' => 0],
-        'database' => ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => 90],
+        'database' => [
+            'driver' => 'database',
+            'runner' => env('PROPANE_TEST_DATABASE_RUNNER'),
+            'table' => 'jobs',
+            'queue' => 'default',
+            'retry_after' => 90,
+        ],
     ],
     'failed' => ['driver' => 'null'],
 ];

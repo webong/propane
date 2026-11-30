@@ -30,7 +30,9 @@ final class PropaneServiceProvider extends ServiceProvider
             $this->app->extend(LoggerInterface::class, static fn (LoggerInterface $logger, $app) => $logger instanceof RpcLogger ? $app->make('log') : $logger);
         }
 
-        $hasRoadRunnerConnection = in_array('roadrunner', array_column(config('queue.connections', []), 'driver'), true);
+        $connections = config('queue.connections', []);
+        $hasRoadRunnerConnection = in_array('roadrunner', array_column($connections, 'driver'), true);
+        $hasWorkermanConnection = in_array('workerman', array_column($connections, 'runner'), true);
         if ($hasRoadRunnerConnection) {
             $this->app->booted(function (): void {
                 $this->app->make(QueueManager::class)->extend('roadrunner', static fn () => new RoadRunnerConnector);
@@ -47,7 +49,7 @@ final class PropaneServiceProvider extends ServiceProvider
             $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
             $this->app->bind(Octane\StopCommand::class, StopServer::class);
         }
-        if ($hasRoadRunnerConnection) {
+        if ($hasRoadRunnerConnection || $hasWorkermanConnection) {
             $this->app->extend(WorkCommand::class, static fn ($command, $app) => new WorkQueue($app['queue.worker'], $app['cache.store']));
         }
 
@@ -55,7 +57,9 @@ final class PropaneServiceProvider extends ServiceProvider
             return;
         }
 
-        if (config('horizon.runner') === 'workerman') {
+        $defaultConnection = $connections[config('queue.default')] ?? [];
+        $horizonRunner = config('horizon.runner') ?? ($defaultConnection['runner'] ?? null);
+        if ($horizonRunner === 'workerman') {
             $this->app->bind(QueueRunner::class, WorkermanJobs::class);
             $this->bindHorizonCommands('Workerman');
         } elseif (RoadRunnerJobs::managesDefaultConnection()) {

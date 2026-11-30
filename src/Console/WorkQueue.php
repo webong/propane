@@ -8,15 +8,22 @@ use RuntimeException;
 use Spiral\RoadRunner\Jobs\Exception\JobsException;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Process\Process;
 use Webong\Propane\Queue\RoadRunnerJobs;
 use Webong\Propane\Queue\RoadRunnerWorkSession;
+use Webong\Propane\Queue\WorkermanJobs;
 
 final class WorkQueue extends WorkCommand
 {
     public function handle()
     {
         $connection = $this->argument('connection') ?: config('queue.default');
-        if ((config('queue.connections', [])[$connection]['driver'] ?? null) !== 'roadrunner') {
+        $definition = config('queue.connections', [])[$connection] ?? [];
+        if (($definition['driver'] ?? null) !== 'roadrunner') {
+            if (($definition['runner'] ?? null) === 'workerman' && ! $this->laravel->bound(WorkermanJobs::WORKER_CONTEXT)) {
+                return $this->runWithWorkerman($connection);
+            }
+
             return parent::handle();
         }
 
@@ -54,6 +61,31 @@ final class WorkQueue extends WorkCommand
             return self::FAILURE;
         } finally {
             $session?->close();
+        }
+    }
+
+    private function runWithWorkerman(string $connection): int
+    {
+        $options = ['connection' => $connection];
+        foreach ($this->getNativeDefinition()->getOptions() as $name => $option) {
+            $value = $this->option($name);
+            if ($value !== null && $value !== false) {
+                $options['--'.$name] = $value;
+            }
+        }
+
+        $jobs = new WorkermanJobs(standalone: true);
+        $this->trap([SIGTERM, SIGINT, SIGHUP], $jobs->stopChild(...));
+
+        try {
+            return $jobs->work($options, function ($type, $line): void {
+                $output = $type === Process::ERR ? $this->output->getErrorStyle() : $this->output;
+                $output->write($line, false, OutputInterface::OUTPUT_RAW);
+            });
+        } catch (RuntimeException $exception) {
+            $this->components->error($exception->getMessage());
+
+            return self::FAILURE;
         }
     }
 

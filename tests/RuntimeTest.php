@@ -92,16 +92,17 @@ final class RuntimeTest extends TestCase
     public function test_workerman_runs_laravel_queues_through_horizon_commands(string $connection): void
     {
         $this->env['QUEUE_CONNECTION'] = $connection;
-        $this->env['HORIZON_RUNNER'] = 'workerman';
         $this->env['CACHE_STORE'] = 'file';
         $this->env['LOG_CHANNEL'] = 'single';
         if ($connection === 'database') {
+            $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
             $this->env['DB_CONNECTION'] = 'sqlite';
             $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
             touch($this->env['DB_DATABASE']);
             $this->artisan('make:queue-table')->mustRun();
             $this->artisan('migrate', '--force')->mustRun();
         } else {
+            $this->env['HORIZON_RUNNER'] = 'workerman';
             $port = getenv('PROPANE_TEST_REDIS_PORT');
             if ($port === false || ! extension_loaded('redis')) {
                 $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT to a local Redis port and enable phpredis.');
@@ -174,6 +175,52 @@ final class RuntimeTest extends TestCase
         $body = $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/'.$probe));
 
         return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function test_workerman_queue_work_runs_and_exits_with_laravel_options_without_horizon(): void
+    {
+        $this->env['QUEUE_CONNECTION'] = 'database';
+        $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
+        $this->env['DB_CONNECTION'] = 'sqlite';
+        $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
+        $this->env['CACHE_STORE'] = 'array';
+        touch($this->env['DB_DATABASE']);
+        file_put_contents($this->appPath.'/composer.json', json_encode([
+            'extra' => ['laravel' => ['dont-discover' => ['laravel/horizon', 'laravel/octane', 'roadrunner-php/laravel-bridge']]],
+        ], JSON_THROW_ON_ERROR));
+
+        $commands = $this->artisan('list', '--raw')->mustRun()->getOutput();
+        $this->assertDoesNotMatchRegularExpression('/^(horizon|octane)(:|\s)/m', $commands);
+        $this->artisan('make:queue-table')->mustRun();
+        $this->artisan('migrate', '--force')->mustRun();
+        $this->artisan('config:cache')->mustRun();
+
+        $publish = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            foreach (array_slice($argv, 1) as $probe) {
+                $app['queue']->push(new Webong\Propane\Tests\Fixtures\QueueProbeJob($probe, $app->storagePath($probe)), queue: 'mail');
+            }
+            PHP;
+        (new Process([PHP_BINARY, '-r', $publish, 'retry'], $this->appPath, $this->env))->mustRun();
+        $worker = $this->artisan('queue:work', 'database', '--queue=mail', '--tries=2', '--max-jobs=2', '--json')->mustRun();
+        $this->assertStringContainsString('Workerman', $worker->getErrorOutput());
+        $this->assertStringContainsString('released_after_exception', $worker->getOutput());
+        foreach (explode("\n", trim($worker->getOutput())) as $line) {
+            $this->assertIsArray(json_decode($line, true, flags: JSON_THROW_ON_ERROR));
+        }
+        $probe = json_decode(file_get_contents($this->appPath.'/storage/retry'), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('database', $probe['connection']);
+        $this->assertSame('mail', $probe['queue']);
+        $this->assertSame(2, $probe['attempts']);
+
+        (new Process([PHP_BINARY, '-r', $publish, 'first', 'second'], $this->appPath, $this->env))->mustRun();
+        $this->artisan('queue:work', '--queue=mail', '--once')->mustRun();
+        $this->assertFileExists($this->appPath.'/storage/first');
+        $this->assertFileDoesNotExist($this->appPath.'/storage/second');
+        $this->artisan('queue:work', '--queue=mail', '--stop-when-empty', '--sleep=0')->mustRun();
+        $this->assertFileExists($this->appPath.'/storage/second');
     }
 
     public function test_roadrunner_serves_http_with_yaml_generated_from_octane_config(): void

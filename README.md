@@ -1,6 +1,6 @@
 # Propane
 
-Propane runs Laravel HTTP and queue workers on Workerman or RoadRunner. Run RoadRunner Jobs with Laravel's `queue:work`, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
+Propane runs Laravel HTTP and queue workers on Workerman or RoadRunner. Use Laravel's `queue:work` for jobs, add Horizon for supervisor controls, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
 
 ## Install
 
@@ -48,13 +48,40 @@ If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octan
 
 ## Run Laravel queues with Workerman
 
-Install Workerman and Horizon in the app to run Workerman queues.
+Install Workerman to run Laravel queue workers under Workerman.
 
 ```sh
-composer require laravel/horizon:^5.0 workerman/workerman:^5.2
+composer require workerman/workerman:^5.2
 ```
 
-Set `runner` in `config/horizon.php` alongside any supervisor settings.
+### Start a worker with `queue:work`
+
+Add `'runner' => 'workerman'` to an existing queue connection in `config/queue.php`. Keep that connection's Laravel driver, such as `redis` or `database`. Dispatch jobs to the connection as usual.
+
+```php
+'redis' => [
+    'driver' => 'redis',
+    'runner' => 'workerman',
+    // Keep the existing Redis connection and queue settings.
+],
+```
+
+```sh
+php artisan queue:work redis --queue=mail,default --tries=3 --backoff=5
+php artisan queue:work redis --once
+```
+
+Each command starts one foreground Workerman worker and exits when Laravel's worker exits. Laravel handles queue options, job events, retries, timeouts, and exit limits such as `--max-jobs` and `--stop-when-empty`. Horizon is optional.
+
+### Start a worker pool with `horizon`
+
+Install `laravel/horizon` to use supervisor settings and management commands.
+
+```sh
+composer require laravel/horizon:^5.0
+```
+
+Horizon uses Workerman when the default queue connection selects it. To choose Workerman for Horizon explicitly, set `runner` in `config/horizon.php` alongside your supervisor settings.
 
 ```php
 return [
@@ -67,7 +94,7 @@ HORIZON_RUNNER=workerman
 QUEUE_CONNECTION=redis
 ```
 
-Use Laravel's Redis or database queue connection. Workerman starts a fixed number of workers for each Horizon supervisor using `maxProcesses` and that supervisor's `connection` and `queue` settings. Laravel's worker handles job execution, retries, failed-job logging, and recycling. Workerman honors `tries`, `backoff`, `timeout`, `memory`, `maxJobs`, `maxTime`, `sleep`, `rest`, and `force`.
+Workerman starts a fixed number of workers for each Horizon supervisor using `maxProcesses` and that supervisor's `connection` and `queue` settings. The pool uses Laravel's worker for job execution, retries, failed-job logging, and recycling. Workerman honors `tries`, `backoff`, `timeout`, `memory`, `maxJobs`, `maxTime`, `sleep`, `rest`, and `force`.
 
 ```sh
 php artisan horizon
@@ -133,7 +160,7 @@ php artisan queue:work roadrunner --once
 php artisan queue:work roadrunner --stop-when-empty-for=10
 ```
 
-You can omit the connection name when RoadRunner is the default queue connection. Propane starts `rr` in the foreground with one PHP worker. `--queue` selects RoadRunner pipelines, and their configured priorities determine delivery order. Redis, database, and other Laravel drivers still use Laravel's native `queue:work`.
+You can omit the connection name when RoadRunner is the default queue connection. Propane starts `rr` in the foreground with one PHP worker. `--queue` selects RoadRunner pipelines, and their configured priorities determine delivery order. Connections without a Propane runner use Laravel's native `queue:work`.
 
 - `--tries`, `--backoff`, `--timeout`, `--force`, `--memory`, and `--rest` apply to the Laravel worker. Job-specific retry and timeout settings take precedence. `--json` writes Laravel job events to stdout and sends RoadRunner logs to stderr.
 - `--once`, `--max-jobs`, and `--max-time` stop the command. The job limit counts attempts, including retries. The time limit lets an active attempt finish.
