@@ -71,6 +71,8 @@ Set `QUEUE_CONNECTION=roadrunner` and add the connection to `config/queue.php`.
 
 In local and testing environments, Propane can boot an in-memory pipeline for each queue right away. In other environments, declare the broker for each queue in the connection's `pipelines` array. Each entry uses the queue name as its key and contains RoadRunner's `driver` and `config` options. The connection's optional `rpc` value defaults to `tcp://127.0.0.1:6002`. Use the same address for the producer apps and the consumer process. [RoadRunner pipeline configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
 
+Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish options on an individual job.
+
 ### Start a worker with `queue:work`
 
 ```sh

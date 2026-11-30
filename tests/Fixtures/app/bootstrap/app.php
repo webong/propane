@@ -24,6 +24,12 @@ return Application::configure(basePath: dirname(__DIR__))
             return ['queued' => true];
         });
 
+        Route::post('/enqueue-delayed', static function (): array {
+            $job = Queue::later(now()->addSeconds(30), new RecordJob(storage_path('delayed')));
+
+            return ['queued' => is_string($job), 'delayed' => Queue::delayedSize()];
+        });
+
         Route::post('/queue-probe/{probe}', static function (string $probe): array {
             Queue::push(new QueueProbeJob($probe, storage_path($probe)), queue: 'mail');
 

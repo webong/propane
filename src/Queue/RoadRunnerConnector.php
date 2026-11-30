@@ -8,7 +8,6 @@ use InvalidArgumentException;
 use Spiral\Goridge\RPC\Codec\ProtobufCodec;
 use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Jobs\Jobs;
-use Spiral\RoadRunnerLaravel\Queue\RoadRunnerQueue;
 
 final class RoadRunnerConnector implements ConnectorInterface
 {
@@ -22,6 +21,6 @@ final class RoadRunnerConnector implements ConnectorInterface
 
         $rpc = RPC::create(RoadRunnerJobs::rpcAddress($config), new ProtobufCodec);
 
-        return new RoadRunnerQueue(new Jobs(new PublishingRpc($rpc)), $rpc, $queue, $options);
+        return new RoadRunnerQueue(new Jobs($rpc), $rpc, $queue, $options, $config['after_commit'] ?? false);
     }
 }

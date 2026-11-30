@@ -258,6 +258,7 @@ final class RuntimeTest extends TestCase
             $this->assertStringContainsString('Running', $status);
             $this->assertStringContainsString('Publishing only', $status);
             $this->assertSame('processed', $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/completed')));
+            $this->assertSame(['queued' => true, 'delayed' => 1], $this->request($port, 'dispatch', '/enqueue-delayed'));
             $this->artisan('horizon:terminate')->mustRun();
             $terminate = $this->artisan('horizon:terminate', '--wait');
             $this->assertSame(0, $terminate->run(), $terminate->getOutput().$master->getOutput().$master->getErrorOutput());
