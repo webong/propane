@@ -284,6 +284,142 @@ final class RuntimeTest extends TestCase
         $nativeOctane = $this->artisan('octane:status', '--server=roadrunner');
         $this->assertSame(1, $nativeOctane->run());
         $this->assertStringContainsString('Octane server is not running', $nativeOctane->getOutput());
+
+        $nativeQueue = $this->artisan('queue:work', 'sync', '--once', '--sleep=0');
+        $this->assertSame(0, $nativeQueue->run(), $nativeQueue->getOutput().$nativeQueue->getErrorOutput());
+    }
+
+    public function test_queue_work_consumes_selected_roadrunner_jobs_with_laravel_retries(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $this->env['CACHE_STORE'] = 'array';
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $worker = $this->artisan('queue:work', 'roadrunner', '--queue=mail', '--tries=2', '--backoff=1', '--max-jobs=2', '--json');
+        $http->start();
+        $worker->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
+            $yaml = Yaml::parseFile($this->appPath.'/storage/framework/propane/roadrunner-jobs/.rr.yaml');
+            $this->assertSame(['mail'], $yaml['jobs']['consume']);
+            $this->assertSame(1, $yaml['jobs']['pool']['num_workers']);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/enqueue'));
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+
+            $retry = json_decode(file_get_contents($this->appPath.'/storage/retry'), true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame(2, $retry['attempts']);
+            $this->assertSame('roadrunner', $retry['connection']);
+            $this->assertSame('mail', $retry['queue']);
+            $this->assertFileDoesNotExist($this->appPath.'/storage/completed');
+            $events = array_map(fn (string $line) => json_decode($line, true, flags: JSON_THROW_ON_ERROR), explode("\n", trim($worker->getOutput())));
+            $this->assertSame(['starting', 'released_after_exception', 'starting', 'success'], array_column($events, 'status'));
+        } finally {
+            if ($worker->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $worker->stop(5);
+            }
+            $this->artisan('octane:stop')->mustRun();
+            $http->stop(5);
+        }
+    }
+
+    public function test_queue_work_stops_roadrunner_on_an_empty_queue(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $worker = $this->artisan('queue:work', '--stop-when-empty', '--sleep=0');
+
+        $this->assertSame(0, $worker->run(), $worker->getOutput().$worker->getErrorOutput());
+        $this->assertSame(1, $this->artisan('horizon:status')->run());
+    }
+
+    public function test_queue_work_once_leaves_subsequent_roadrunner_jobs_for_the_next_run(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $this->env['PROPANE_TEST_RR_BOLT'] = 'true';
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $worker = $this->artisan('queue:work', '--queue=mail', '--once', '--sleep=5');
+        $http->start();
+        $worker->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
+            $this->await($worker, fn () => is_file($this->appPath.'/storage/drain.started'));
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/second'));
+            touch($this->appPath.'/storage/drain.release');
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+            $this->assertFileExists($this->appPath.'/storage/drain');
+            $this->assertFileDoesNotExist($this->appPath.'/storage/second');
+
+            $next = $this->artisan('queue:work', '--queue=mail', '--stop-when-empty-for=2', '--sleep=0');
+            $this->assertSame(0, $next->run(), $next->getOutput().$next->getErrorOutput());
+            $this->assertFileExists($this->appPath.'/storage/second');
+        } finally {
+            touch($this->appPath.'/storage/drain.release');
+            if ($worker->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $worker->stop(5);
+            }
+            $this->artisan('octane:stop')->mustRun();
+            $http->stop(5);
+        }
+    }
+
+    public static function roadRunnerTimeLimits(): array
+    {
+        return [
+            'finish the active job' => [['--max-time=3'], true],
+            'fail a timed-out job' => [['--timeout=1', '--max-jobs=1'], false],
+        ];
+    }
+
+    #[DataProvider('roadRunnerTimeLimits')]
+    public function test_queue_work_honors_roadrunner_time_limits(array $limits, bool $shouldFinish): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $http->start();
+        $worker = $this->artisan('queue:work', '--queue=mail', '--json', ...$limits);
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $worker->start();
+            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
+            $this->await($worker, fn () => is_file($this->appPath.'/storage/drain.started'));
+            if ($shouldFinish) {
+                usleep(3_100_000);
+                $this->assertTrue($worker->isRunning());
+                touch($this->appPath.'/storage/drain.release');
+            }
+
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+            if ($shouldFinish) {
+                $this->assertFileExists($this->appPath.'/storage/drain');
+            } else {
+                $this->assertFileDoesNotExist($this->appPath.'/storage/drain');
+                $this->assertStringContainsString('"status":"failed"', $worker->getOutput());
+                $this->assertStringContainsString('TimeoutExceededException', $worker->getOutput());
+            }
+        } finally {
+            touch($this->appPath.'/storage/drain.release');
+            if ($worker->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $worker->stop(5);
+            }
+            $this->artisan('octane:stop')->mustRun();
+            $http->stop(5);
+        }
     }
 
     private function configureRoadRunnerBinary(): void

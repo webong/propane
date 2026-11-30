@@ -2,6 +2,7 @@
 
 namespace Webong\Propane;
 
+use Illuminate\Queue\Console\WorkCommand;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
@@ -15,6 +16,7 @@ use Webong\Propane\Console\ReloadServer;
 use Webong\Propane\Console\StartServer;
 use Webong\Propane\Console\StatusServer;
 use Webong\Propane\Console\StopServer;
+use Webong\Propane\Console\WorkQueue;
 use Webong\Propane\Queue\QueueRunner;
 use Webong\Propane\Queue\RoadRunnerConnector;
 use Webong\Propane\Queue\RoadRunnerJobs;
@@ -29,7 +31,8 @@ final class PropaneServiceProvider extends ServiceProvider
         }
 
         $managesJobs = RoadRunnerJobs::managesDefaultConnection();
-        if ($managesJobs) {
+        $hasRoadRunnerConnection = in_array('roadrunner', array_column(config('queue.connections', []), 'driver'), true);
+        if ($hasRoadRunnerConnection) {
             $this->app->booted(function (): void {
                 $this->app->make(QueueManager::class)->extend('roadrunner', static fn () => new RoadRunnerConnector);
             });
@@ -44,6 +47,9 @@ final class PropaneServiceProvider extends ServiceProvider
         $this->app->bind(Octane\ReloadCommand::class, ReloadServer::class);
         $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
         $this->app->bind(Octane\StopCommand::class, StopServer::class);
+        if ($hasRoadRunnerConnection) {
+            $this->app->extend(WorkCommand::class, static fn ($command, $app) => new WorkQueue($app['queue.worker'], $app['cache.store']));
+        }
 
         if (config('horizon.runner') === 'workerman') {
             $this->app->bind(QueueRunner::class, WorkermanJobs::class);

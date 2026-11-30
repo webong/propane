@@ -18,13 +18,21 @@ final class RoadRunnerProcess
         $this->process = new ForegroundProcess(storage_path("framework/propane/roadrunner-$plugin.json"));
     }
 
-    public function start(array $options, string $rpc, string $environment, Closure $output, ?string $logLevel = null): int
-    {
+    public function start(
+        array $options,
+        string $rpc,
+        string $environment,
+        Closure $output,
+        ?string $logLevel = null,
+        array $workerEnvironment = [],
+        ?Closure $shouldStop = null,
+    ): int {
         return $this->process->run(
-            fn () => $this->command($options, $rpc, $logLevel),
-            ['APP_ENV' => $environment, 'APP_BASE_PATH' => base_path(), 'LARAVEL_OCTANE' => '1'],
+            fn () => $this->command($options, $rpc, $logLevel, $workerEnvironment !== []),
+            ['APP_ENV' => $environment, 'APP_BASE_PATH' => base_path(), 'LARAVEL_OCTANE' => '1', ...$workerEnvironment],
             $output,
             ['rpc' => $rpc, 'consume' => $options['consume'] ?? []],
+            $shouldStop,
         );
     }
 
@@ -48,7 +56,7 @@ final class RoadRunnerProcess
         $this->process->stopChild(SIGTERM);
     }
 
-    private function command(array $options, string $rpc, ?string $logLevel): array
+    private function command(array $options, string $rpc, ?string $logLevel, bool $artisanWorker): array
     {
         $binary = config('octane.roadrunner.binary');
         if ($binary) {
@@ -65,7 +73,7 @@ final class RoadRunnerProcess
             'version' => '3',
             'rpc' => ['listen' => $rpc],
             'server' => [
-                'command' => $this->workerCommand(),
+                'command' => $this->workerCommand($artisanWorker),
                 'relay' => 'pipes',
             ],
             $this->plugin => $options,
@@ -91,8 +99,12 @@ final class RoadRunnerProcess
         return [$binary, '-w', base_path(), '-c', $path, 'serve'];
     }
 
-    private function workerCommand(): array
+    private function workerCommand(bool $artisanWorker): array
     {
+        if ($artisanWorker) {
+            return [PHP_BINARY, dirname(__DIR__, 2).'/bin/roadrunner-queue.php'];
+        }
+
         return $this->plugin === 'http'
             ? [PHP_BINARY, config('octane.roadrunner.command', 'vendor/bin/roadrunner-worker')]
             : [PHP_BINARY, 'vendor/bin/rr-worker', 'start', '--laravel-path=.'];

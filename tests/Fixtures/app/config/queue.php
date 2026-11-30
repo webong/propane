@@ -9,6 +9,9 @@ return [
             'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),
             'pipelines' => [
                 'publish-only' => ['driver' => 'memory'],
+                ...(env('PROPANE_TEST_RR_BOLT') ? [
+                    'mail' => ['driver' => 'boltdb', 'config' => ['file' => storage_path('mail.db')]],
+                ] : []),
             ],
         ],
         'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'default', 'block_for' => 0],
