@@ -6,6 +6,7 @@ use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Laravel\Horizon\Contracts\MetricsRepository;
 use Laravel\Horizon\Contracts\WorkloadRepository;
 use Webong\Propane\Queue\HorizonSupervisors;
+use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerQueue;
 
 final class Workload implements WorkloadRepository
@@ -25,7 +26,7 @@ final class Workload implements WorkloadRepository
 
         foreach (config('queue.connections', []) as $connection => $definition) {
             $driver = $definition['driver'] ?? null;
-            if (! in_array($driver, ['database', 'roadrunner'], true) && ! ($driver === 'redis' && $pools->has($connection))) {
+            if (! RoadRunnerConnection::manages($definition) && $driver !== 'database' && ! ($driver === 'redis' && $pools->has($connection))) {
                 continue;
             }
 

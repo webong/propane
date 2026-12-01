@@ -12,6 +12,7 @@ use Laravel\Horizon\Contracts\JobRepository;
 use Laravel\Horizon\Events as HorizonEvents;
 use Laravel\Horizon\JobPayload;
 use Laravel\Horizon\Stopwatch;
+use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\WorkermanJobs;
 
 use function Illuminate\Support\enum_value;
@@ -156,7 +157,9 @@ final class TrackJobs
 
     private function tracks(string $connection): bool
     {
-        return in_array(config('queue.connections', [])[$connection]['driver'] ?? null, ['database', 'roadrunner'], true);
+        $definition = config('queue.connections', [])[$connection] ?? [];
+
+        return ($definition['driver'] ?? null) === 'database' || RoadRunnerConnection::manages($definition);
     }
 
     private function storePending(string $connection, string $queue, JobPayload $payload): void

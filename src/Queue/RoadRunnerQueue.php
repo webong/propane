@@ -24,6 +24,7 @@ final class RoadRunnerQueue extends Queue implements QueueContract
         private readonly string $defaultQueue,
         private readonly array $defaultOptions,
         bool $afterCommit,
+        private readonly ?RoadRunnerConnection $connection = null,
     ) {
         $this->dispatchAfterCommit = $afterCommit;
     }
@@ -112,7 +113,7 @@ final class RoadRunnerQueue extends Queue implements QueueContract
             throw new InvalidArgumentException('The queue name must not be empty.');
         }
 
-        $pipeline = $this->jobs->connect($queue, $this->publishOptions($options));
+        $pipeline = $this->jobs->connect($queue, $this->publishOptions($queue, $options));
         $name = json_decode($payload, true)['displayName'] ?? null;
         $task = $pipeline->create(is_string($name) && $name !== '' ? $name : (string) Str::uuid(), $payload);
 
@@ -120,9 +121,11 @@ final class RoadRunnerQueue extends Queue implements QueueContract
         return $pipeline->dispatch($delay === null ? $task : $task->withDelay($delay))->getId();
     }
 
-    private function publishOptions(array $overrides): Options
+    private function publishOptions(string $queue, array $overrides): Options
     {
-        $settings = array_replace($this->defaultOptions, $overrides);
+        $topic = $this->connection?->kafkaTopic($queue);
+        $defaults = $topic === null ? [] : ['driver' => Driver::Kafka, 'topic' => $topic];
+        $settings = array_replace($defaults, $this->defaultOptions, $overrides);
         $delay = $settings['delay'] ?? Options::DEFAULT_DELAY;
         $priority = $settings['priority'] ?? Options::DEFAULT_PRIORITY;
         $autoAck = $settings['auto_ack'] ?? Options::DEFAULT_AUTO_ACK;

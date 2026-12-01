@@ -28,9 +28,10 @@ final class RoadRunnerProcess
         array $workerEnvironment = [],
         ?Closure $shouldStop = null,
         array $metadata = [],
+        array $brokerSections = [],
     ): int {
         return $this->process->run(
-            fn () => $this->command($options, $rpc, $runtime, $logLevel),
+            fn () => $this->command($options, $rpc, $runtime, $logLevel, $brokerSections),
             [
                 'APP_ENV' => $environment,
                 'APP_BASE_PATH' => base_path(),
@@ -68,7 +69,7 @@ final class RoadRunnerProcess
         $this->process->stopChild(SIGTERM);
     }
 
-    private function command(array $options, string $rpc, array $runtime, ?string $logLevel): array
+    private function command(array $options, string $rpc, array $runtime, ?string $logLevel, array $brokerSections): array
     {
         $binary = $runtime['binary'] ?? null;
         if ($binary) {
@@ -89,6 +90,7 @@ final class RoadRunnerProcess
                 'command' => [PHP_BINARY, $runtime['command']],
                 'relay' => 'pipes',
             ],
+            ...$brokerSections,
             $this->plugin => $options,
         ];
 

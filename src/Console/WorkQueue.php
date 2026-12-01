@@ -9,6 +9,7 @@ use Spiral\RoadRunner\Jobs\Exception\JobsException;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Process\Process;
+use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerJobs;
 use Webong\Propane\Queue\RoadRunnerWorkSession;
 use Webong\Propane\Queue\WorkermanJobs;
@@ -19,7 +20,7 @@ final class WorkQueue extends WorkCommand
     {
         $connection = $this->argument('connection') ?: config('queue.default');
         $definition = config('queue.connections', [])[$connection] ?? [];
-        if (($definition['driver'] ?? null) !== 'roadrunner') {
+        if (! RoadRunnerConnection::manages($definition)) {
             if (($definition['runner'] ?? null) === 'workerman' && ! $this->laravel->bound(WorkermanJobs::WORKER_CONTEXT)) {
                 return $this->runWithWorkerman($connection);
             }

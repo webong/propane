@@ -28,6 +28,7 @@ use Webong\Propane\Horizon\RunnerStatus;
 use Webong\Propane\Horizon\TrackJobs;
 use Webong\Propane\Horizon\Workload;
 use Webong\Propane\Queue\QueueRunner;
+use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerConnector;
 use Webong\Propane\Queue\RoadRunnerJobs;
 use Webong\Propane\Queue\WorkermanJobs;
@@ -58,12 +59,10 @@ final class PropaneServiceProvider extends ServiceProvider
         }
 
         $connections = config('queue.connections', []);
-        $hasRoadRunnerConnection = in_array('roadrunner', array_column($connections, 'driver'), true);
+        $roadRunnerConnections = array_filter($connections, RoadRunnerConnection::manages(...));
         $hasWorkermanConnection = in_array('workerman', array_column($connections, 'runner'), true);
-        if ($hasRoadRunnerConnection) {
-            $this->app->booted(function (): void {
-                $this->app->make(QueueManager::class)->extend('roadrunner', static fn () => new RoadRunnerConnector);
-            });
+        if ($roadRunnerConnections !== []) {
+            $this->app->booted(fn () => RoadRunnerConnector::register($this->app->make(QueueManager::class), $roadRunnerConnections));
         }
 
         if (! $this->app->runningInConsole()) {
@@ -76,7 +75,7 @@ final class PropaneServiceProvider extends ServiceProvider
             $this->app->bind(Octane\StatusCommand::class, StatusServer::class);
             $this->app->bind(Octane\StopCommand::class, StopServer::class);
         }
-        if ($hasRoadRunnerConnection || $hasWorkermanConnection) {
+        if ($roadRunnerConnections !== [] || $hasWorkermanConnection) {
             $this->app->extend(WorkCommand::class, static fn ($command, $app) => new WorkQueue($app['queue.worker'], $app['cache.store']));
         }
 

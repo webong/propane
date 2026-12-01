@@ -212,6 +212,8 @@ final class WorkermanJobs implements QueueRunner
 
     private function canWorkConnection(array $definition): bool
     {
-        return isset($definition['driver']) && ! in_array($definition['driver'], ['sync', 'null', 'deferred', 'background', 'roadrunner'], true);
+        return isset($definition['driver'])
+            && ! RoadRunnerConnection::manages($definition)
+            && ! in_array($definition['driver'], ['sync', 'null', 'deferred', 'background'], true);
     }
 }

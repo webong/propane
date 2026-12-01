@@ -4,15 +4,13 @@ return [
     'default' => env('QUEUE_CONNECTION', 'roadrunner'),
     'connections' => [
         'roadrunner' => [
-            'driver' => 'roadrunner',
+            'driver' => env('PROPANE_TEST_RR_DRIVER', 'memory'),
+            'runner' => env('PROPANE_TEST_RR_DRIVER') === 'roadrunner' ? null : 'roadrunner',
             'queue' => 'default',
             'lifecycle' => env('PROPANE_TEST_RR_LIFECYCLE'),
             'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),
             'pipelines' => [
                 'publish-only' => ['driver' => 'memory'],
-                ...(env('PROPANE_TEST_RR_BOLT') ? [
-                    'mail' => ['driver' => 'boltdb', 'config' => ['file' => storage_path('mail.db')]],
-                ] : []),
             ],
         ],
         'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'default', 'block_for' => 0],

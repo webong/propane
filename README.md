@@ -114,16 +114,16 @@ Install the RoadRunner Jobs package in each app that dispatches or consumes jobs
 composer require roadrunner/jobs:^4.9
 ```
 
-For local development, set these values in `.env` and add the connection to `config/queue.php`.
+In `config/queue.php`, set `runner` to `roadrunner` and choose a broker with `driver`. Set `QUEUE_CONNECTION` to the connection name. This example runs an in-memory queue.
 
 ```dotenv
-APP_ENV=local
 QUEUE_CONNECTION=roadrunner
 ```
 
 ```php
 'roadrunner' => [
-    'driver' => 'roadrunner',
+    'driver' => 'memory',
+    'runner' => 'roadrunner',
     'queue' => env('RR_QUEUE', 'default'),
     'binary' => env('RR_BINARY'),
     'lifecycle' => env('RR_QUEUE_LIFECYCLE', 'queue'),
@@ -133,7 +133,42 @@ QUEUE_CONNECTION=roadrunner
 
 Both queue commands use `roadrunner/jobs` for delivery and Laravel's worker for job execution, events, retries, and timeouts. The connection's `lifecycle` setting controls how the app is prepared for each job.
 
-In `local` and `testing`, missing pipelines default to the in-memory driver. To use a broker, add a `pipelines` entry for each queue with RoadRunner's `driver` and `config` options. Other environments require explicit pipeline configuration. The optional `rpc` value defaults to `tcp://127.0.0.1:6002`. Use the same address for the producer apps and the consumer process. Optional connection settings also include `binary`, `logs`, and `endure`. [RoadRunner pipeline configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
+For SQS, keep the AWS settings in Laravel's queue connection. Propane turns these into RoadRunner's `sqs` settings and gives each generated pipeline an SQS queue name.
+
+```php
+'orders' => [
+    'driver' => 'sqs',
+    'runner' => 'roadrunner',
+    'queue' => env('SQS_QUEUE', 'orders'),
+    'suffix' => env('SQS_SUFFIX'),
+    'key' => env('AWS_ACCESS_KEY_ID'),
+    'secret' => env('AWS_SECRET_ACCESS_KEY'),
+    'token' => env('AWS_SESSION_TOKEN'),
+    'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
+    'endpoint' => env('SQS_ENDPOINT'),
+    'after_commit' => true,
+],
+```
+
+`queue` is the logical Laravel queue name. SQS uses that name with `suffix` appended, or the explicit `config.queue` you provide. RoadRunner looks up the queue on the broker using its own AWS settings, including IAM credentials supplied to its process. [RoadRunner SQS configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/sqs)
+
+Propane generates a pipeline for the default queue and each queue selected by `queue:work --queue` or the matching Horizon supervisors. Add entries under `pipelines` to customize specific queues or declare extra queues for publishing. Each entry accepts RoadRunner's `driver` and `config` fields. The connection's optional `broker` array supplies RoadRunner's top-level settings for that driver, and its `config` array supplies shared pipeline settings. Per-queue `config` settings take precedence. [RoadRunner pipeline configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
+
+| Driver | Settings in the Laravel connection |
+| --- | --- |
+| `memory` | No broker settings. Jobs are held in memory. |
+| `boltdb` | Propane chooses a separate file per pipeline under `storage/framework/propane/roadrunner-jobs`. Set `pipelines.<queue>.config.file` for a custom path. |
+| `sqs` | Use Laravel's AWS settings as above. `broker` can override them. |
+| `nsq` | Set `broker.addr` for nsqd and optionally `config.channel`. Requires a RoadRunner binary with the NSQ Jobs plugin. |
+| `nats` | Set `broker.addr` for JetStream. Use `config` for the stream and subject when they differ from the queue name. |
+| `kafka` | Set `broker.brokers` and the pipeline's consumer settings. Propane publishes to the first configured consumer topic by default. Set `options.topic` for a different publish topic. |
+| `rabbitmq` or `amqp` | Set the AMQP DSN in `broker` and the exchange and queue in `config`. RoadRunner v3 takes named connections and nested exchange and queue settings. [RoadRunner RabbitMQ configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/amqp) |
+| `beanstalk` | Set `host` and optional `port`, or provide `broker.addr`. Propane uses the Laravel queue name as the tube by default. |
+| `google_pub_sub` | Set `config.project_id` and the Google Cloud or emulator endpoint in `broker`. Set `credentials` to an optional Application Default Credentials file path. [RoadRunner Google Pub/Sub configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/google-pub-sub) |
+
+Redis queues use `driver => 'redis'` with Workerman or Laravel's native workers. RoadRunner's Redis plugin provides key-value storage. [RoadRunner Redis plugin](https://github.com/roadrunner-server/redis)
+
+Use the same `rpc` address for the producer apps and the consumer process. It defaults to `tcp://127.0.0.1:6002`. Optional runtime settings include `binary`, `logs`, and `endure`. Connections using the original `driver => 'roadrunner'` configuration can continue declaring explicit pipelines.
 
 Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish options on an individual job.
 
@@ -186,7 +221,7 @@ Pause and continue control the consumed pipelines. Dispatching to a paused pipel
 
 ## Generated configuration
 
-Propane writes separate `.rr.yaml` files under `storage/framework/propane/roadrunner-http` and `storage/framework/propane/roadrunner-jobs`. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
+Propane writes separate `.rr.yaml` files under `storage/framework/propane/roadrunner-http` and `storage/framework/propane/roadrunner-jobs` with mode `0600`. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
 
 ## Queue dashboard
 

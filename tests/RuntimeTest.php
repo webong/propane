@@ -491,6 +491,101 @@ final class RuntimeTest extends TestCase
         $this->assertSame(0, $nativeQueue->run(), $nativeQueue->getOutput().$nativeQueue->getErrorOutput());
     }
 
+    public function test_queue_manager_resolves_road_runner_and_native_connections_with_the_same_driver(): void
+    {
+        $script = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $app->booting(function () use ($app) {
+                $app['config']->set('queue.connections.orders', ['driver' => 'sqs', 'runner' => 'roadrunner']);
+                $app['config']->set('queue.connections.native', ['driver' => 'sqs']);
+                $app['queue']->extend('sqs', static fn () => new Illuminate\Queue\Connectors\SyncConnector);
+            });
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            $orders = Illuminate\Support\Facades\Queue::connection('orders');
+            $native = Illuminate\Support\Facades\Queue::connection('native');
+            echo json_encode([
+                [$orders::class, $orders->getConnectionName(), config('queue.connections.orders.driver')],
+                [$native::class, $native->getConnectionName(), config('queue.connections.native.driver')],
+            ], JSON_THROW_ON_ERROR);
+            PHP;
+
+        $process = new Process([PHP_BINARY, '-r', $script], $this->appPath, $this->env);
+        $this->assertSame([
+            [\Webong\Propane\Queue\RoadRunnerQueue::class, 'orders', 'sqs'],
+            [\Illuminate\Queue\SyncQueue::class, 'native', 'sqs'],
+        ], json_decode($process->mustRun()->getOutput(), true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    public static function roadRunnerBrokers(): array
+    {
+        return [
+            'sqs' => ['sqs', [
+                'key' => 'fixture-key', 'secret' => 'fixture-secret', 'region' => 'us-west-2', 'token' => 'fixture-token',
+                'suffix' => '.fifo', 'broker' => ['endpoint' => 'http://sqs.example:9324'],
+            ], ['key' => 'fixture-key', 'secret' => 'fixture-secret', 'region' => 'us-west-2',
+                'session_token' => 'fixture-token', 'endpoint' => 'http://sqs.example:9324',
+            ], ['queue' => 'alerts.fifo']],
+            'nsq' => ['nsq', ['broker' => ['addr' => 'nsq.example:4150'], 'config' => ['channel' => 'workers']],
+                ['addr' => 'nsq.example:4150'], ['topic' => 'alerts', 'channel' => 'workers']],
+            'nats' => ['nats', ['broker' => ['addr' => 'nats://nats.example:4222']],
+                ['addr' => 'nats://nats.example:4222'], ['subject' => 'alerts', 'stream' => 'alerts']],
+            'kafka' => ['kafka', ['broker' => ['brokers' => ['kafka.example:9092']]],
+                ['brokers' => ['kafka.example:9092']], ['consumer_options' => ['topics' => ['alerts']]]],
+            'rabbitmq' => ['amqp', [
+                'driver' => 'rabbitmq',
+                'broker' => ['main' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/']],
+                'config' => ['connection' => 'main', 'queue' => ['name' => 'alerts', 'routing_key' => 'alerts']],
+            ], ['main' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/']],
+                ['connection' => 'main', 'queue' => ['name' => 'alerts', 'routing_key' => 'alerts']]],
+            'beanstalk' => ['beanstalk', ['host' => 'beanstalk.example', 'port' => 11301],
+                ['addr' => 'tcp://beanstalk.example:11301'], ['tube' => 'alerts']],
+            'google_pub_sub' => ['google_pub_sub', [
+                'broker' => ['endpoint' => 'emulator.example:8085', 'insecure' => true], 'config' => ['project_id' => 'fixture'],
+            ], ['endpoint' => 'emulator.example:8085', 'insecure' => true], ['topic' => 'alerts', 'project_id' => 'fixture']],
+        ];
+    }
+
+    /** The executable stub isolates YAML generation from the external brokers. */
+    #[DataProvider('roadRunnerBrokers')]
+    public function test_queue_work_generates_road_runner_broker_configuration(
+        string $driver,
+        array $settings,
+        array $broker,
+        array $pipeline,
+    ): void {
+        $this->env['APP_ENV'] = 'production';
+        $definition = $settings + [
+            'driver' => $driver,
+            'runner' => 'roadrunner',
+            'queue' => 'orders',
+            'binary' => '/usr/bin/true',
+            'pipelines' => ['alerts' => ['config' => ['priority' => 7]]],
+        ];
+        $config = ['default' => 'orders', 'connections' => ['orders' => $definition]];
+        file_put_contents($this->appPath.'/config/queue.php', '<?php return '.var_export($config, true).';');
+
+        $this->artisan('queue:work', 'orders', '--queue=alerts')->mustRun();
+        $yaml = $this->generatedConfig('jobs');
+
+        $this->assertSame($broker, $yaml[$driver]);
+        $this->assertSame(['alerts'], $yaml['jobs']['consume']);
+        $this->assertSame(['orders', 'alerts'], array_keys($yaml['jobs']['pipelines']));
+        $this->assertSame([
+            'driver' => $driver,
+            'config' => $pipeline + ['priority' => 7],
+        ], $yaml['jobs']['pipelines']['alerts']);
+    }
+
+    public function test_queue_work_explains_why_redis_needs_a_laravel_worker(): void
+    {
+        $this->env['PROPANE_TEST_RR_DRIVER'] = 'redis';
+        $worker = $this->artisan('queue:work');
+
+        $this->assertSame(1, $worker->run());
+        $this->assertStringContainsString('RoadRunner has no Redis Jobs driver.', $worker->getOutput());
+    }
+
     #[DataProvider('roadRunnerLifecycles')]
     public function test_queue_work_consumes_selected_roadrunner_jobs_with_laravel_retries(string $lifecycle): void
     {
@@ -538,6 +633,7 @@ final class RuntimeTest extends TestCase
     public function test_queue_work_stops_roadrunner_on_an_empty_queue(): void
     {
         $this->configureRoadRunnerBinary();
+        $this->env['PROPANE_TEST_RR_DRIVER'] = 'roadrunner';
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
         $worker = $this->artisan('queue:work', '--stop-when-empty', '--sleep=0');
 
@@ -549,7 +645,7 @@ final class RuntimeTest extends TestCase
     {
         $this->configureRoadRunnerBinary();
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
-        $this->env['PROPANE_TEST_RR_BOLT'] = 'true';
+        $this->env['PROPANE_TEST_RR_DRIVER'] = 'boltdb';
         $port = $this->freePort();
         $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
         $worker = $this->artisan('queue:work', '--queue=mail', '--once', '--sleep=5');
