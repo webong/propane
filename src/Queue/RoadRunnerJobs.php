@@ -15,14 +15,12 @@ final class RoadRunnerJobs implements QueueRunner
 {
     private readonly RoadRunnerProcess $process;
 
-    public function __construct(private readonly ?string $connectionName = null)
-    {
-        $this->process = new RoadRunnerProcess('jobs');
-    }
+    private readonly string $connectionName;
 
-    public static function managesDefaultConnection(): bool
+    public function __construct(?string $connectionName = null)
     {
-        return RoadRunnerConnection::manages(self::connection());
+        $this->connectionName = $connectionName ?? config('queue.default');
+        $this->process = new RoadRunnerProcess('jobs', $this->connectionName);
     }
 
     public static function rpcAddress(array $connection): string
@@ -37,9 +35,27 @@ final class RoadRunnerJobs implements QueueRunner
         }
     }
 
-    public function start(string $environment, Closure $output, ?RoadRunnerWorkSession $session = null): int
+    public function start(string $environment, Closure $output, RoadRunnerWorkSession $session): int
     {
-        $connection = self::connection($this->connectionName);
+        return $this->run($environment, $output, $session->queues, session: $session);
+    }
+
+    public function supervise(array $supervisor, Closure $output, Closure $monitor): int
+    {
+        $queues = array_values(array_unique(array_map('trim', explode(',', $supervisor['queue']))));
+
+        return $this->run(app()->environment(), $output, $queues, $supervisor, monitor: $monitor);
+    }
+
+    private function run(
+        string $environment,
+        Closure $output,
+        array $queues,
+        ?array $supervisor = null,
+        ?RoadRunnerWorkSession $session = null,
+        ?Closure $monitor = null,
+    ): int {
+        $connection = $this->connection();
         $lifecycle = $connection['lifecycle'] ?? 'queue';
         if (! in_array($lifecycle, ['queue', 'octane'], true)) {
             throw new RuntimeException('The RoadRunner queue lifecycle must be queue or octane.');
@@ -49,29 +65,28 @@ final class RoadRunnerJobs implements QueueRunner
         }
         self::ensureInstalled();
 
-        $definition = new RoadRunnerConnection($connection);
+        $definition = new RoadRunnerConnection($connection, $this->process->directory());
         $driver = $definition->driver();
         $configured = $connection['jobs'] ?? ($driver === null ? config('octane.roadrunner.jobs') : null);
         $options = $driver === null && is_array($configured) && ! isset($connection['pipelines'])
             ? $configured
-            : $this->options($connection, $definition, $environment, $session?->queues, $driver === null ? [] : ($configured ?? []));
+            : $this->options($connection, $definition, $environment, $queues, $driver === null ? [] : ($configured ?? []));
 
         if (empty($options['pipelines']) || ! is_array($options['pipelines'])) {
             throw new RuntimeException('Declare at least one RoadRunner pipeline on the Laravel queue connection.');
         }
 
-        if ($session !== null) {
-            $options['consume'] = $session->queues;
-            $options['pool']['num_workers'] = 1;
-            $options['pool']['debug'] = false;
-            unset($options['pool']['dynamic_allocator']);
+        $options['consume'] = $queues;
+        $options['pool']['num_workers'] = (int) ($supervisor['maxProcesses'] ?? 1);
+        $options['pool']['debug'] = false;
+        unset($options['pool']['dynamic_allocator']);
 
-            foreach ($session->queues as $queue) {
-                if (! isset($options['pipelines'][$queue])) {
-                    throw new RuntimeException("Declare a RoadRunner pipeline for queue [$queue].");
-                }
+        foreach ($queues as $queue) {
+            if (! isset($options['pipelines'][$queue])) {
+                throw new RuntimeException("Declare a RoadRunner pipeline for queue [$queue].");
             }
         }
+
         foreach ($options['pipelines'] as $name => $pipeline) {
             if (! is_array($pipeline)) {
                 throw new RuntimeException("RoadRunner Jobs pipeline $name must be an array.");
@@ -82,7 +97,6 @@ final class RoadRunnerJobs implements QueueRunner
             }
         }
 
-        $options['consume'] ??= array_keys($options['pipelines']);
         unset($options['rpc'], $options['shutdown_timeout']);
 
         $rpc = self::rpcAddress($connection);
@@ -99,14 +113,16 @@ final class RoadRunnerJobs implements QueueRunner
             $runtime,
             workerEnvironment: [
                 'PROPANE_ROADRUNNER_QUEUE_LIFECYCLE' => $lifecycle,
+                'PROPANE_ROADRUNNER_QUEUE_CONNECTION' => $this->connectionName,
                 'LARAVEL_OCTANE' => $lifecycle === 'octane' ? '1' : false,
                 ...($session?->environment() ?? ['PROPANE_ROADRUNNER_QUEUE_WORK' => false]),
                 ...($driver === 'google_pub_sub' && isset($connection['credentials'])
                     ? ['GOOGLE_APPLICATION_CREDENTIALS' => $connection['credentials']] : []),
             ],
             shouldStop: $session?->monitor(RPC::create($rpc, new ProtobufCodec)),
-            metadata: ['connection' => $this->connectionName ?? config('queue.default')],
+            metadata: ['connection' => $this->connectionName, 'supervisor' => $supervisor['name'] ?? null],
             brokerSections: $definition->brokerSections(),
+            monitor: $monitor,
         );
     }
 
@@ -131,8 +147,9 @@ final class RoadRunnerJobs implements QueueRunner
         return [
             'pid' => $state['pid'],
             'status' => $paused ? 'paused' : 'running',
+            'supervisor' => $state['metadata']['supervisor'] ?? null,
             'supervisors' => [[
-                'name' => 'jobs',
+                'name' => $state['metadata']['supervisor'] ?? 'jobs',
                 'connection' => $state['metadata']['connection'],
                 'queues' => implode(',', $queues),
                 'workers' => $workers,
@@ -173,55 +190,27 @@ final class RoadRunnerJobs implements QueueRunner
         }
     }
 
-    public function stop(bool $wait = false): bool
-    {
-        $timeout = self::connection($this->connectionName)['shutdown_timeout'] ?? config('octane.roadrunner.jobs.shutdown_timeout', 60);
-
-        return $this->process->stop($wait ? max(1, (int) $timeout) : 0);
-    }
-
     public function stopChild(): void
     {
         $this->process->stopChild();
     }
 
-    private static function connection(?string $name = null): array
+    private function connection(): array
     {
-        return config('queue.connections', [])[$name ?? config('queue.default')] ?? [];
+        return config('queue.connections', [])[$this->connectionName] ?? [];
     }
 
     private function options(
         array $connection,
         RoadRunnerConnection $definition,
         string $environment,
-        ?array $requestedQueues,
+        array $consume,
         array $configured,
     ): array
     {
         $queue = $connection['queue'] ?? 'default';
-        $workers = 0;
-        $consume = [];
-        $hasSupervisor = false;
-        $supervisors = $requestedQueues === null ? HorizonSupervisors::forEnvironment($environment) : [];
-
-        foreach ($supervisors as $supervisor) {
-            if (($supervisor['connection'] ?? null) !== config('queue.default')) {
-                continue;
-            }
-
-            $hasSupervisor = true;
-            $processes = (int) ($supervisor['maxProcesses'] ?? $supervisor['processes'] ?? 1);
-            if ($processes > 0) {
-                $workers += $processes;
-                $queues = $supervisor['queue'] ?? [$queue];
-                array_push($consume, ...(is_array($queues) ? $queues : explode(',', $queues)));
-            }
-        }
-
-        $consume = $requestedQueues ?? ($hasSupervisor ? array_values(array_unique(array_map('trim', $consume))) : [$queue]);
         $pipelines = $connection['pipelines'] ?? [];
         if ($definition->driver() !== null) {
-            $consume = $requestedQueues ?? $configured['consume'] ?? $consume;
             $declared = array_replace($configured['pipelines'] ?? [], $pipelines);
             $pipelines = [];
             foreach (array_unique([$queue, ...$consume, ...array_keys($declared)]) as $name) {
@@ -229,14 +218,12 @@ final class RoadRunnerJobs implements QueueRunner
             }
 
             return array_replace($configured, [
-                'pool' => array_replace(['num_workers' => max(1, $workers)], $configured['pool'] ?? []),
-                'consume' => $consume,
                 'pipelines' => $pipelines,
             ]);
         }
 
         $development = in_array($environment, ['local', 'testing'], true);
-        $queues = $requestedQueues === null || $development ? [$queue, ...$consume] : $consume;
+        $queues = $development ? [$queue, ...$consume] : $consume;
         foreach (array_unique($queues) as $name) {
             if (isset($pipelines[$name])) {
                 continue;
@@ -250,8 +237,6 @@ final class RoadRunnerJobs implements QueueRunner
         }
 
         return [
-            'pool' => ['num_workers' => max(1, $workers)],
-            'consume' => $consume,
             'pipelines' => $pipelines,
         ];
     }

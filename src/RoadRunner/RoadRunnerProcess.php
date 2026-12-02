@@ -13,9 +13,19 @@ final class RoadRunnerProcess
 {
     private readonly ForegroundProcess $process;
 
-    public function __construct(private readonly string $plugin)
+    public function __construct(private readonly string $plugin, private readonly ?string $connection = null)
     {
-        $this->process = new ForegroundProcess(storage_path("framework/propane/roadrunner-$plugin.json"));
+        $statePath = $connection === null
+            ? storage_path("framework/propane/roadrunner-$plugin.json")
+            : $this->directory().'/process.json';
+        $this->process = new ForegroundProcess($statePath);
+    }
+
+    public function directory(): string
+    {
+        $directory = storage_path("framework/propane/roadrunner-$this->plugin");
+
+        return $this->connection === null ? $directory : $directory.'/connection-'.rawurlencode($this->connection);
     }
 
     public function start(
@@ -29,6 +39,7 @@ final class RoadRunnerProcess
         ?Closure $shouldStop = null,
         array $metadata = [],
         array $brokerSections = [],
+        ?Closure $monitor = null,
     ): int {
         return $this->process->run(
             fn () => $this->command($options, $rpc, $runtime, $logLevel, $brokerSections),
@@ -41,6 +52,7 @@ final class RoadRunnerProcess
             $output,
             ['rpc' => $rpc, 'consume' => $options['consume'] ?? []] + $metadata,
             $shouldStop,
+            $monitor,
         );
     }
 
@@ -104,7 +116,7 @@ final class RoadRunnerProcess
             $config['logs']['level'] = $logLevel;
         }
 
-        $directory = storage_path("framework/propane/roadrunner-{$this->plugin}");
+        $directory = $this->directory();
         $files = new Filesystem;
         $files->ensureDirectoryExists($directory, 0700);
         $path = $directory.'/.rr.yaml';

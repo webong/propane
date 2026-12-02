@@ -81,17 +81,18 @@ Install `laravel/horizon` to use supervisor settings and management commands.
 composer require laravel/horizon:^5.0
 ```
 
-Horizon uses Workerman when the default queue connection selects it. To choose Workerman for Horizon explicitly, set `runner` in `config/horizon.php` alongside your supervisor settings.
+Point a Horizon supervisor at the Workerman connection in `config/queue.php`. Horizon reads the supervisor's `connection` and Propane reads the runner from that connection. Move any previous `HORIZON_RUNNER` setting to the queue connection's `runner` entry.
 
 ```php
-return [
-    'runner' => env('HORIZON_RUNNER'),
-];
-```
-
-```dotenv
-HORIZON_RUNNER=workerman
-QUEUE_CONNECTION=redis
+'environments' => [
+    'production' => [
+        'mail' => [
+            'connection' => 'redis',
+            'queue' => ['mail', 'default'],
+            'maxProcesses' => 4,
+        ],
+    ],
+],
 ```
 
 Workerman starts a fixed number of workers for each Horizon supervisor using `maxProcesses` and that supervisor's `connection` and `queue` settings. The pool uses Laravel's worker for job execution, retries, failed-job logging, and recycling. Workerman honors `tries`, `backoff`, `timeout`, `memory`, `maxJobs`, `maxTime`, `sleep`, `rest`, and `force`.
@@ -104,7 +105,7 @@ php artisan horizon:continue
 php artisan horizon:terminate --wait
 ```
 
-Pause and continue apply to this Workerman runner. Termination lets running jobs finish. Workerman polls Redis according to the supervisor's `sleep` setting, which defaults to one second, so an idle worker can respond to lifecycle commands.
+Horizon sends pause, continue, and termination commands to its supervisors. Workerman uses the supervisor's `sleep` setting to poll Redis so an idle worker can respond to lifecycle commands. Horizon uses Redis to store supervisor state.
 
 ## Run RoadRunner Jobs
 
@@ -157,7 +158,7 @@ Propane generates a pipeline for the default queue and each queue selected by `q
 | Driver | Settings in the Laravel connection |
 | --- | --- |
 | `memory` | No broker settings. Jobs are held in memory. |
-| `boltdb` | Propane chooses a separate file per pipeline under `storage/framework/propane/roadrunner-jobs`. Set `pipelines.<queue>.config.file` for a custom path. |
+| `boltdb` | Propane chooses a separate file per pipeline in the connection's generated configuration directory. Set `pipelines.<queue>.config.file` to retain an existing database path. |
 | `sqs` | Use Laravel's AWS settings as above. `broker` can override them. |
 | `nsq` | Set `broker.addr` for nsqd and optionally `config.channel`. Requires a RoadRunner binary with the NSQ Jobs plugin. |
 | `nats` | Set `broker.addr` for JetStream. Use `config` for the stream and subject when they differ from the queue name. |
@@ -213,15 +214,15 @@ php artisan horizon:continue
 php artisan horizon:terminate --wait
 ```
 
-Where `config/horizon.php` is present, Propane reads the `queue` and `maxProcesses` values from supervisors on the selected connection, including overrides for the current environment. Those queues share a fixed RoadRunner worker pool. Without a matching supervisor, the default queue gets one worker. An app that installs Laravel Horizon can use its native supervisor for Redis.
+Set the supervisor's `connection` to a RoadRunner connection in `config/horizon.php`. The app's `QUEUE_CONNECTION` can point elsewhere. Horizon can run its native Redis workers, Workerman, and RoadRunner in the same master.
 
-Choose one startup command per Laravel app. When RoadRunner Jobs is the selected Horizon runner, its status, pause, continue, and terminate commands can also manage the process started by `queue:work`.
+RoadRunner starts one process per connection. Supervisors sharing that connection contribute their queues and their `maxProcesses` to a single fixed pool under the first supervisor's name. Assign each RoadRunner connection a distinct `rpc` address when running several on one host.
 
-Pause and continue control the consumed pipelines. Dispatching to a paused pipeline through Propane leaves it paused. The Laravel queue connection's `shutdown_timeout` controls how long `horizon:terminate --wait` waits, with a default of 60 seconds. Allow more time than RoadRunner's `endure.grace_period`.
+Choose either Horizon or a standalone `queue:work` for each RoadRunner connection. Horizon commands control the workers started by Horizon. Dispatching to a paused pipeline leaves it paused. Set RoadRunner's `endure.grace_period` to allow jobs to finish on shutdown.
 
 ## Generated configuration
 
-Propane writes separate `.rr.yaml` files under `storage/framework/propane/roadrunner-http` and `storage/framework/propane/roadrunner-jobs` with mode `0600`. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
+Propane writes `.rr.yaml` with mode `0600` under `storage/framework/propane/roadrunner-http` for HTTP and `storage/framework/propane/roadrunner-jobs/connection-<name>` for each queue connection. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
 
 ## Queue dashboard
 

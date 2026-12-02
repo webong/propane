@@ -6,32 +6,31 @@ use Illuminate\Queue\Console\WorkCommand;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
-use Laravel\Horizon\Console as Horizon;
 use Laravel\Horizon\Contracts\MetricsRepository;
 use Laravel\Horizon\Contracts\WorkloadRepository;
 use Laravel\Horizon\HorizonServiceProvider;
 use Laravel\Horizon\Http\Controllers\DashboardStatsController;
 use Laravel\Horizon\Http\Controllers\MasterSupervisorController;
+use Laravel\Horizon\MasterSupervisorCommands\AddSupervisor;
+use Laravel\Horizon\SupervisorFactory;
 use Laravel\Octane\Commands as Octane;
 use Psr\Log\LoggerInterface;
 use RoadRunner\PsrLogger\RpcLogger;
 use Spiral\RoadRunnerLaravel\Logging\LoggerServiceProvider;
-use Webong\Propane\Console\ManageJobs;
 use Webong\Propane\Console\ReloadServer;
 use Webong\Propane\Console\StartServer;
 use Webong\Propane\Console\StatusServer;
 use Webong\Propane\Console\StopServer;
 use Webong\Propane\Console\WorkQueue;
+use Webong\Propane\Horizon\AddRunnerSupervisor;
 use Webong\Propane\Horizon\DashboardMasters;
 use Webong\Propane\Horizon\DashboardStats;
 use Webong\Propane\Horizon\RunnerStatus;
+use Webong\Propane\Horizon\RunnerSupervisorFactory;
 use Webong\Propane\Horizon\TrackJobs;
 use Webong\Propane\Horizon\Workload;
-use Webong\Propane\Queue\QueueRunner;
 use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerConnector;
-use Webong\Propane\Queue\RoadRunnerJobs;
-use Webong\Propane\Queue\WorkermanJobs;
 
 final class PropaneServiceProvider extends ServiceProvider
 {
@@ -77,35 +76,12 @@ final class PropaneServiceProvider extends ServiceProvider
         }
         if ($roadRunnerConnections !== [] || $hasWorkermanConnection) {
             $this->app->extend(WorkCommand::class, static fn ($command, $app) => new WorkQueue($app['queue.worker'], $app['cache.store']));
-        }
-
-        if (! class_exists(Horizon\HorizonCommand::class)) {
-            return;
-        }
-
-        $defaultConnection = $connections[config('queue.default')] ?? [];
-        $horizonRunner = config('horizon.runner') ?? ($defaultConnection['runner'] ?? null);
-        if ($horizonRunner === 'workerman') {
-            $this->app->bind(QueueRunner::class, WorkermanJobs::class);
-            $this->bindHorizonCommands('Workerman');
-        } elseif (RoadRunnerJobs::managesDefaultConnection()) {
-            $this->app->bind(QueueRunner::class, RoadRunnerJobs::class);
-            $this->bindHorizonCommands('RoadRunner Jobs');
-        }
-    }
-
-    private function bindHorizonCommands(string $runner): void
-    {
-        $commands = [
-            Horizon\HorizonCommand::class => ['horizon {--environment= : The environment name}', "Start $runner in the foreground"],
-            Horizon\StatusCommand::class => ['horizon:status', "Show $runner queue status"],
-            Horizon\PauseCommand::class => ['horizon:pause', "Pause $runner queues"],
-            Horizon\ContinueCommand::class => ['horizon:continue', "Resume $runner queues"],
-            Horizon\TerminateCommand::class => ['horizon:terminate {--wait : Wait for all workers to terminate}', "Terminate $runner"],
-        ];
-
-        foreach ($commands as $command => [$signature, $description]) {
-            $this->app->bind($command, static fn () => new ManageJobs($signature, $description));
+            if ($this->app->providerIsLoaded(HorizonServiceProvider::class)) {
+                $this->app->extend(SupervisorFactory::class, static fn (SupervisorFactory $native) => new RunnerSupervisorFactory($native));
+                if ($roadRunnerConnections !== []) {
+                    $this->app->extend(AddSupervisor::class, static fn (AddSupervisor $native) => new AddRunnerSupervisor($native));
+                }
+            }
         }
     }
 }

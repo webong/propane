@@ -5,6 +5,7 @@ namespace Webong\Propane\Horizon;
 use Laravel\Horizon\Contracts\MasterSupervisorRepository;
 use Laravel\Horizon\Contracts\SupervisorRepository;
 use Laravel\Horizon\Http\Controllers\MasterSupervisorController;
+use Webong\Propane\Queue\HorizonSupervisors;
 
 final class DashboardMasters extends MasterSupervisorController
 {
@@ -17,7 +18,28 @@ final class DashboardMasters extends MasterSupervisorController
     {
         $rows = parent::index($masters, $supervisors);
 
+        foreach ($rows as $master) {
+            $groups = HorizonSupervisors::roadRunnerGroups($master->environment ?? app()->environment());
+            $grouped = collect($groups)
+                ->flatMap(fn ($group) => array_slice(array_keys($group), 1))
+                ->map(fn ($name) => $master->name.':'.$name);
+            $master->supervisors = $master->supervisors
+                ->reject(fn ($supervisor) => $grouped->containsStrict($supervisor->name))
+                ->values();
+        }
+
         foreach ($this->status->runners() as $name => $runner) {
+            if ($runner['supervisor'] !== null) {
+                $masterName = substr($runner['supervisor'], 0, strrpos($runner['supervisor'], ':'));
+                $supervisor = $rows->get($masterName)?->supervisors->firstWhere('name', $runner['supervisor']);
+                $pool = $runner['supervisors'][0];
+                if ($supervisor !== null) {
+                    $supervisor->processes = [$pool['connection'].':'.$pool['queues'] => $pool['workers']];
+                }
+
+                continue;
+            }
+
             $rows->put($name, (object) [
                 'name' => $name,
                 'pid' => $runner['pid'],

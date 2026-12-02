@@ -13,8 +13,14 @@ final class ForegroundProcess
 
     public function __construct(private readonly string $statePath) {}
 
-    public function run(array | Closure $command, array $environment, Closure $output, array $metadata = [], ?Closure $shouldStop = null): int
-    {
+    public function run(
+        array | Closure $command,
+        array $environment,
+        Closure $output,
+        array $metadata = [],
+        ?Closure $shouldStop = null,
+        ?Closure $monitor = null,
+    ): int {
         $files = new Filesystem;
         $directory = dirname($this->statePath);
         if (! $files->isDirectory($directory)
@@ -55,6 +61,7 @@ final class ForegroundProcess
                 }
 
                 while ($process->isRunning()) {
+                    $monitor?->__invoke();
                     if ($shouldStop !== null && $shouldStop()) {
                         $this->stopChild(SIGTERM);
                         $shouldStop = null;

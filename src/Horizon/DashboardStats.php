@@ -17,6 +17,10 @@ final class DashboardStats extends DashboardStatsController
 
         foreach ($this->status->runners() as $runner) {
             $stats['processes'] += array_sum(array_column($runner['supervisors'], 'workers'));
+            if ($runner['supervisor'] !== null) {
+                continue;
+            }
+
             $stats['pausedMasters'] += (int) ($runner['status'] === 'paused');
             if ($stats['status'] !== 'running') {
                 $stats['status'] = $runner['status'];

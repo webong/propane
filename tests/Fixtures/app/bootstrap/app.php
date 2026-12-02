@@ -22,20 +22,24 @@ $app = Application::configure(basePath: dirname(__DIR__))
             return ['pid' => getmypid(), 'value' => $request->input('value'), 'previous' => $previous];
         });
 
-        Route::post('/enqueue', static function (): array {
-            Queue::push(new RecordJob(storage_path('completed')));
+        Route::post('/enqueue', static function (Request $request): array {
+            Queue::connection($request->query('connection'))->push(new RecordJob(storage_path('completed')));
 
             return ['queued' => true];
         });
 
-        Route::post('/enqueue-delayed', static function (): array {
-            $job = Queue::later(now()->addSeconds(30), new RecordJob(storage_path('delayed')));
+        Route::post('/enqueue-delayed', static function (Request $request): array {
+            $queue = Queue::connection($request->query('connection'));
+            $job = $queue->later(now()->addSeconds(30), new RecordJob(storage_path('delayed')));
 
-            return ['queued' => is_string($job), 'delayed' => Queue::delayedSize()];
+            return ['queued' => is_string($job), 'delayed' => $queue->delayedSize()];
         });
 
-        Route::post('/queue-probe/{probe}', static function (string $probe): array {
-            Queue::push(new QueueProbeJob($probe, storage_path($probe)), queue: 'mail');
+        Route::post('/queue-probe/{probe}', static function (Request $request, string $probe): array {
+            Queue::connection($request->query('connection'))->push(
+                new QueueProbeJob($probe, storage_path($probe)),
+                queue: $request->query('queue', 'mail'),
+            );
 
             return ['queued' => true];
         });

@@ -13,7 +13,13 @@ return [
                 'publish-only' => ['driver' => 'memory'],
             ],
         ],
-        'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'default', 'block_for' => 0],
+        'redis' => [
+            'driver' => 'redis',
+            'runner' => env('PROPANE_TEST_REDIS_RUNNER'),
+            'connection' => 'default',
+            'queue' => 'default',
+            'block_for' => 0,
+        ],
         'database' => [
             'driver' => 'database',
             'runner' => env('PROPANE_TEST_DATABASE_RUNNER'),

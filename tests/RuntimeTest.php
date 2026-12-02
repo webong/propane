@@ -6,6 +6,10 @@ use Closure;
 use Illuminate\Filesystem\Filesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Spiral\Goridge\Exception\GoridgeException;
+use Spiral\Goridge\RPC\RPC;
+use Spiral\RoadRunner\Jobs\Exception\JobsException;
+use Spiral\RoadRunner\Jobs\Jobs;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
@@ -97,6 +101,7 @@ final class RuntimeTest extends TestCase
     #[DataProvider('laravelQueueConnections')]
     public function test_workerman_runs_laravel_queues_through_horizon_commands(string $connection): void
     {
+        $this->requireHorizonRedis();
         $this->env['QUEUE_CONNECTION'] = $connection;
         $this->env['CACHE_STORE'] = 'file';
         $this->env['LOG_CHANNEL'] = 'single';
@@ -108,14 +113,7 @@ final class RuntimeTest extends TestCase
             $this->artisan('make:queue-table')->mustRun();
             $this->artisan('migrate', '--force')->mustRun();
         } else {
-            $this->env['HORIZON_RUNNER'] = 'workerman';
-            $port = getenv('PROPANE_TEST_REDIS_PORT');
-            if ($port === false || ! extension_loaded('redis')) {
-                $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT to a local Redis port and enable phpredis.');
-            }
-
-            $this->env['REDIS_HOST'] = '127.0.0.1';
-            $this->env['REDIS_PORT'] = $port;
+            $this->env['PROPANE_TEST_REDIS_RUNNER'] = 'workerman';
             $this->env['REDIS_PREFIX'] = basename($this->appPath).':';
         }
 
@@ -128,14 +126,9 @@ final class RuntimeTest extends TestCase
 
         try {
             $this->await($http, fn () => $this->request($port, 'ready'));
-            $status = $this->await($master, function () {
-                $command = $this->artisan('horizon:status');
-
-                return $command->run() === 0 ? $command->getOutput() : null;
-            });
-            $this->assertStringContainsString($connection.':default,mail', $status);
+            $this->awaitHorizonSupervisors($master, $port, [$connection], 'running');
             $this->artisan('horizon:pause')->mustRun();
-            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
+            $this->awaitHorizonSupervisors($master, $port, [$connection], 'paused');
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/first'));
             usleep(1_200_000);
             $this->assertFileDoesNotExist($this->appPath.'/storage/first');
@@ -163,14 +156,12 @@ final class RuntimeTest extends TestCase
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
             $this->await($master, fn () => is_file($this->appPath.'/storage/drain.started'));
             $stop = $this->artisan('horizon:terminate', '--wait');
-            $stop->start();
-            $this->await($master, fn () => str_contains($master->getOutput(), 'received signal SIGQUIT'));
-            $this->assertTrue($stop->isRunning());
+            $stop->mustRun();
+            $this->assertTrue($master->isRunning());
             touch($this->appPath.'/storage/drain.release');
-            $this->assertSame(0, $stop->wait(), $stop->getOutput().$stop->getErrorOutput());
             $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
             $this->assertFileExists($this->appPath.'/storage/drain');
-            $this->assertSame(1, $this->artisan('horizon:status')->run());
+            $this->assertSame(2, $this->artisan('horizon:status')->run());
         } finally {
             touch($this->appPath.'/storage/drain.release');
             if ($master->isRunning()) {
@@ -379,6 +370,10 @@ final class RuntimeTest extends TestCase
     public function test_roadrunner_processes_jobs_through_horizon_commands(string $lifecycle): void
     {
         $this->configureRoadRunnerBinary();
+        $this->requireHorizonRedis();
+        $this->env['QUEUE_CONNECTION'] = 'sync';
+        $this->env['CACHE_STORE'] = 'file';
+        $this->env['PROPANE_TEST_HORIZON_CONNECTION'] = 'roadrunner';
         $port = $this->freePort();
         $this->env['PROPANE_TEST_HTTP_PORT'] = (string) $port;
         $this->env['OCTANE_SERVER'] = 'roadrunner';
@@ -393,32 +388,30 @@ final class RuntimeTest extends TestCase
 
         try {
             $this->await($http, fn () => $this->request($port, 'ready'));
-            $this->await($master, fn () => $this->artisan('horizon:status')->run() === 0);
+            $this->awaitHorizonSupervisors($master, $port, ['roadrunner'], 'running');
             $yaml = $this->generatedConfig('jobs');
             $this->assertSame($this->env['PROPANE_TEST_RR_JOBS_RPC'], $yaml['rpc']['listen']);
             $this->assertSame(['default', 'mail'], $yaml['jobs']['consume']);
             $this->assertSame('memory', $yaml['jobs']['pipelines']['default']['driver']);
             $this->assertSame('memory', $yaml['jobs']['pipelines']['mail']['driver']);
-            $this->assertSame(['num_workers' => 2], $yaml['jobs']['pool']);
+            $this->assertSame(2, $yaml['jobs']['pool']['num_workers']);
             $this->assertArrayNotHasKey('http', $yaml);
             $this->artisan('horizon:pause')->mustRun();
-            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
-            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/enqueue'));
-            $this->assertStringContainsString('Paused', $this->artisan('horizon:status')->mustRun()->getOutput());
+            $this->awaitHorizonSupervisors($master, $port, ['roadrunner'], 'paused');
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/enqueue?connection=roadrunner'));
+            $this->awaitHorizonSupervisors($master, $port, ['roadrunner'], 'paused');
             $this->assertFileDoesNotExist($this->appPath.'/storage/completed');
             $this->artisan('horizon:continue')->mustRun();
-            $status = $this->artisan('horizon:status')->mustRun()->getOutput();
-            $this->assertStringContainsString('Running', $status);
-            $this->assertStringContainsString('Publishing only', $status);
+            $this->awaitHorizonSupervisors($master, $port, ['roadrunner'], 'running');
             $this->assertSame('processed', $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/completed')));
-            $this->assertSame(['queued' => true, 'delayed' => 1], $this->request($port, 'dispatch', '/enqueue-delayed'));
+            $this->assertSame(['queued' => true, 'delayed' => 1], $this->request($port, 'dispatch', '/enqueue-delayed?connection=roadrunner'));
             if (isset($this->env['REDIS_PORT'])) {
                 $completed = $this->await($master, fn () => $this->horizonJson($port, 'jobs/completed')['jobs'] ?: null);
                 $this->assertSame('roadrunner', $completed[0]['connection']);
                 $pending = $this->horizonJson($port, 'jobs/pending');
                 $this->assertSame(1, $pending['total']);
                 $this->assertSame('default', $pending['jobs'][0]['queue']);
-                $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry'));
+                $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry?connection=roadrunner'));
                 $failed = $this->await($master, fn () => $this->horizonJson($port, 'jobs/failed')['jobs'] ?: null);
                 $this->assertSame('roadrunner', $failed[0]['connection']);
                 $this->assertSame('mail', $failed[0]['queue']);
@@ -433,6 +426,7 @@ final class RuntimeTest extends TestCase
 
                 $failedId = $failed[0]['id'];
                 $this->artisan('horizon:pause')->mustRun();
+                $this->awaitHorizonSupervisors($master, $port, ['roadrunner'], 'paused');
                 $this->retryHorizonJob($failedId);
                 $retry = $this->horizonJson($port, 'jobs/failed/'.$failedId)['retried_by'][0];
                 $this->assertSame('pending', $retry['status']);
@@ -448,7 +442,7 @@ final class RuntimeTest extends TestCase
             $this->assertSame(0, $terminate->run(), $terminate->getOutput().$master->getOutput().$master->getErrorOutput());
             $this->assertSame(0, $master->wait());
             $this->assertSame($lifecycle === 'octane', is_file($this->appPath.'/storage/octane-task-terminated'));
-            $this->assertSame(1, $this->artisan('horizon:status')->run());
+            $this->assertSame(2, $this->artisan('horizon:status')->run());
         } finally {
             if ($master->isRunning()) {
                 $this->artisan('horizon:terminate')->run();
@@ -457,6 +451,85 @@ final class RuntimeTest extends TestCase
             if ($http->isRunning()) {
                 $this->artisan('octane:stop', '--server=roadrunner')->run();
                 $http->wait();
+            }
+        }
+    }
+
+    public function test_horizon_runs_native_workerman_and_two_roadrunner_connections_together(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->requireHorizonRedis();
+        $this->env['QUEUE_CONNECTION'] = 'sync';
+        $this->env['CACHE_STORE'] = 'file';
+        $this->env['REDIS_PREFIX'] = basename($this->appPath).':';
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $billingRpc = 'tcp://127.0.0.1:'.$this->freePort();
+        $connections = [
+            'default' => 'sync',
+            'connections' => [
+                'redis' => ['driver' => 'redis', 'connection' => 'default', 'queue' => 'mail'],
+                'notifications' => [
+                    'driver' => 'redis', 'runner' => 'workerman', 'connection' => 'default', 'queue' => 'notifications',
+                ],
+                'orders' => ['driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'default', 'rpc' => $this->env['PROPANE_TEST_RR_JOBS_RPC']],
+                'billing' => ['driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'mail', 'rpc' => $billingRpc],
+            ],
+        ];
+        $supervisors = [
+            'native' => ['connection' => 'redis', 'queue' => ['mail']],
+            'notifications' => ['connection' => 'notifications', 'queue' => ['notifications']],
+            'orders' => ['connection' => 'orders', 'queue' => ['default']],
+            'orders-mail' => ['connection' => 'orders', 'queue' => ['mail']],
+            'billing' => ['connection' => 'billing', 'queue' => ['mail']],
+        ];
+        file_put_contents($this->appPath.'/config/queue.php', '<?php return '.var_export($connections, true).';');
+        $horizon = ['defaults' => [], 'environments' => ['testing' => $supervisors]];
+        file_put_contents($this->appPath.'/config/horizon.php', '<?php return '.var_export($horizon, true).';');
+        $this->artisan('config:cache')->mustRun();
+
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $master = $this->artisan('horizon');
+        $http->start();
+        $master->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $names = ['redis', 'notifications', 'orders', 'billing'];
+            $running = $this->awaitHorizonSupervisors($master, $port, $names, 'running');
+            $this->assertSame(2, array_sum($running['orders']['processes']));
+            $this->assertCount(1, $this->horizonJson($port, 'masters'));
+            $this->assertSame(5, $this->horizonJson($port, 'stats')['processes']);
+            $this->assertSame(['default', 'mail'], $this->generatedConfig('jobs', 'orders')['jobs']['consume']);
+            $this->assertSame($billingRpc, $this->generatedConfig('jobs', 'billing')['rpc']['listen']);
+
+            $this->artisan('horizon:pause')->mustRun();
+            $this->awaitHorizonSupervisors($master, $port, $names, 'paused');
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/first?connection=orders'));
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/second?connection=billing'));
+            $this->assertFileDoesNotExist($this->appPath.'/storage/first');
+            $this->assertFileDoesNotExist($this->appPath.'/storage/second');
+
+            $this->artisan('horizon:continue')->mustRun();
+            $this->assertSame('orders', $this->readQueueProbe($master, 'first')['connection']);
+            $this->assertSame('billing', $this->readQueueProbe($master, 'second')['connection']);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/native?connection=redis'));
+            $this->assertSame('redis', $this->readQueueProbe($master, 'native')['connection']);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/workerman?connection=notifications&queue=notifications'));
+            $this->assertSame('notifications', $this->readQueueProbe($master, 'workerman')['connection']);
+
+            $this->artisan('horizon:terminate', '--wait')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getErrorOutput());
+            $this->assertFileDoesNotExist($this->roadRunnerConfigPath('jobs', 'orders', 'process.json'));
+            $this->assertFileDoesNotExist($this->roadRunnerConfigPath('jobs', 'billing', 'process.json'));
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $master->stop(5);
+            }
+            if ($http->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $http->stop(5);
             }
         }
     }
@@ -566,7 +639,7 @@ final class RuntimeTest extends TestCase
         file_put_contents($this->appPath.'/config/queue.php', '<?php return '.var_export($config, true).';');
 
         $this->artisan('queue:work', 'orders', '--queue=alerts')->mustRun();
-        $yaml = $this->generatedConfig('jobs');
+        $yaml = $this->generatedConfig('jobs', 'orders');
 
         $this->assertSame($broker, $yaml[$driver]);
         $this->assertSame(['alerts'], $yaml['jobs']['consume']);
@@ -601,8 +674,8 @@ final class RuntimeTest extends TestCase
 
         try {
             $this->await($http, fn () => $this->request($port, 'ready'));
-            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
-            $yaml = Yaml::parseFile($this->appPath.'/storage/framework/propane/roadrunner-jobs/.rr.yaml');
+            $this->await($worker, fn () => $this->roadRunnerReady());
+            $yaml = Yaml::parseFile($this->roadRunnerConfigPath('jobs', 'roadrunner'));
             $this->assertSame(['mail'], $yaml['jobs']['consume']);
             $this->assertSame(1, $yaml['jobs']['pool']['num_workers']);
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/enqueue'));
@@ -622,7 +695,6 @@ final class RuntimeTest extends TestCase
             $this->assertSame(['starting', 'released_after_exception', 'starting', 'success'], array_column($events, 'status'));
         } finally {
             if ($worker->isRunning()) {
-                $this->artisan('horizon:terminate')->run();
                 $worker->stop(5);
             }
             $this->artisan('octane:stop')->mustRun();
@@ -638,7 +710,7 @@ final class RuntimeTest extends TestCase
         $worker = $this->artisan('queue:work', '--stop-when-empty', '--sleep=0');
 
         $this->assertSame(0, $worker->run(), $worker->getOutput().$worker->getErrorOutput());
-        $this->assertSame(1, $this->artisan('horizon:status')->run());
+        $this->assertFileDoesNotExist($this->roadRunnerConfigPath('jobs', 'roadrunner', 'process.json'));
     }
 
     public function test_queue_work_once_leaves_subsequent_roadrunner_jobs_for_the_next_run(): void
@@ -654,7 +726,7 @@ final class RuntimeTest extends TestCase
 
         try {
             $this->await($http, fn () => $this->request($port, 'ready'));
-            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
+            $this->await($worker, fn () => $this->roadRunnerReady());
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
             $this->await($worker, fn () => is_file($this->appPath.'/storage/drain.started'));
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/second'));
@@ -669,7 +741,6 @@ final class RuntimeTest extends TestCase
         } finally {
             touch($this->appPath.'/storage/drain.release');
             if ($worker->isRunning()) {
-                $this->artisan('horizon:terminate')->run();
                 $worker->stop(5);
             }
             $this->artisan('octane:stop')->mustRun();
@@ -698,7 +769,7 @@ final class RuntimeTest extends TestCase
         try {
             $this->await($http, fn () => $this->request($port, 'ready'));
             $worker->start();
-            $this->await($worker, fn () => $this->artisan('horizon:status')->run() === 0);
+            $this->await($worker, fn () => $this->roadRunnerReady());
             $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/drain'));
             $this->await($worker, fn () => is_file($this->appPath.'/storage/drain.started'));
             if ($shouldFinish) {
@@ -718,12 +789,46 @@ final class RuntimeTest extends TestCase
         } finally {
             touch($this->appPath.'/storage/drain.release');
             if ($worker->isRunning()) {
-                $this->artisan('horizon:terminate')->run();
                 $worker->stop(5);
             }
             $this->artisan('octane:stop')->mustRun();
             $http->stop(5);
         }
+    }
+
+    private function requireHorizonRedis(): void
+    {
+        if (! isset($this->env['REDIS_PORT'])) {
+            $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT and enable phpredis to run Horizon.');
+        }
+    }
+
+    private function roadRunnerReady(): bool
+    {
+        try {
+            $rpc = RPC::create($this->env['PROPANE_TEST_RR_JOBS_RPC']);
+            $jobs = new Jobs($rpc);
+
+            return iterator_to_array($jobs) !== [];
+        } catch (GoridgeException | JobsException) {
+            return false;
+        }
+    }
+
+    private function awaitHorizonSupervisors(Process $master, int $port, array $connections, string $status): array
+    {
+        return $this->await($master, function () use ($port, $connections, $status) {
+            $supervisors = array_column(array_merge(...array_column($this->horizonJson($port, 'masters'), 'supervisors')), null, 'name');
+            $active = [];
+            foreach ($supervisors as $supervisor) {
+                $connection = $supervisor['options']['connection'] ?? null;
+                if ($supervisor['status'] === $status && array_sum($supervisor['processes']) > 0) {
+                    $active[$connection] = $supervisor;
+                }
+            }
+
+            return array_diff($connections, array_keys($active)) === [] ? $active : null;
+        });
     }
 
     private function configureRoadRunnerBinary(): void
@@ -736,10 +841,17 @@ final class RuntimeTest extends TestCase
         $this->env['PROPANE_TEST_RR_BINARY'] = $binary;
     }
 
-    private function generatedConfig(string $plugin): array
+    private function roadRunnerConfigPath(string $plugin, string $connection = 'roadrunner', string $file = '.rr.yaml'): string
+    {
+        $directory = $this->appPath.'/storage/framework/propane/roadrunner-'.$plugin;
+
+        return ($plugin === 'jobs' ? $directory.'/connection-'.rawurlencode($connection) : $directory).'/'.$file;
+    }
+
+    private function generatedConfig(string $plugin, string $connection = 'roadrunner'): array
     {
         $this->assertFileDoesNotExist($this->appPath.'/.rr.yaml');
-        $path = $this->appPath.'/storage/framework/propane/roadrunner-'.$plugin.'/.rr.yaml';
+        $path = $this->roadRunnerConfigPath($plugin, $connection);
         $this->assertSame(0600, fileperms($path) & 0777);
         $config = Yaml::parseFile($path);
         $this->assertSame('3', $config['version']);

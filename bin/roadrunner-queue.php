@@ -30,7 +30,7 @@ if ($octane === null) {
     $app = $octane->application();
 }
 
-$connection = $session?->connection ?? $app['config']->get('queue.default');
+$connection = $session?->connection ?? (getenv('PROPANE_ROADRUNNER_QUEUE_CONNECTION') ?: $app['config']->get('queue.default'));
 $worker = new RoadRunnerWorkWorker($app['queue.worker'], resetScope: $octane === null);
 $worker->setCache($app['cache.store'])->setName($options->name);
 $output = new BufferedOutput($session?->verbosity ?? OutputInterface::VERBOSITY_QUIET);

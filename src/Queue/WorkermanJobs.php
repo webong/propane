@@ -16,53 +16,61 @@ final class WorkermanJobs implements QueueRunner
 
     private readonly string $directory;
 
-    public function __construct(private readonly bool $standalone = false)
-    {
-        $this->directory = $standalone
-            ? storage_path('framework/propane/workerman-workers/'.bin2hex(random_bytes(8)))
-            : storage_path('framework/propane');
+    public function __construct(
+        private readonly bool $standalone = false,
+        private readonly ?string $supervisor = null,
+    ) {
+        $instance = $supervisor === null ? bin2hex(random_bytes(8)) : hash('sha256', $supervisor);
+        $this->directory = storage_path('framework/propane/workerman-workers/'.$instance);
         $this->process = new ForegroundProcess($this->directory.'/workerman-jobs.json');
     }
 
-    public function start(string $environment, Closure $output): int
+    public function supervise(array $supervisor, Closure $output, Closure $monitor): int
     {
         $this->ensureInstalled();
 
-        return $this->run($this->supervisors($environment), $output);
+        $connection = $supervisor['connection'];
+        $this->ensureWorkerConnection($connection);
+        $options = [
+            'connection' => $connection,
+            '--queue' => $supervisor['queue'],
+            '--name' => $supervisor['workersName'],
+            '--timeout' => $supervisor['timeout'],
+            '--sleep' => $supervisor['sleep'],
+            '--rest' => $supervisor['rest'],
+            '--backoff' => $supervisor['backoff'],
+            '--tries' => $supervisor['maxTries'],
+            '--memory' => $supervisor['memory'],
+            '--max-jobs' => $supervisor['maxJobs'],
+            '--max-time' => $supervisor['maxTime'],
+            '--force' => $supervisor['force'],
+            '--json' => $supervisor['json'],
+        ];
+
+        return $this->run($options, (int) $supervisor['maxProcesses'], $output, $monitor);
     }
 
     public function work(array $options, Closure $output): int
     {
         $this->ensureInstalled();
 
-        $connection = $options['connection'];
-        $definition = config('queue.connections', [])[$connection] ?? [];
-        if (! $this->canWorkConnection($definition)) {
-            throw new RuntimeException("Workerman needs a Laravel worker connection. Check queue connection [$connection].");
-        }
+        $this->ensureWorkerConnection($options['connection']);
 
-        return $this->run([['name' => $options['--name'], 'workers' => 1, 'options' => $options]], $output);
+        return $this->run($options, 1, $output);
     }
 
-    private function run(array $supervisors, Closure $output): int
+    private function run(array $options, int $workers, Closure $output, ?Closure $monitor = null): int
     {
-        $options = array_column($supervisors, 'options');
-        $metadata = $this->standalone ? [] : [
-            'queues' => array_map(fn ($option) => $option['connection'].':'.$option['--queue'], $options),
-            'wait' => max(60, 5 + max(array_column($options, '--timeout'))),
-        ];
+        $connection = $options['connection'];
+        $queues = $options['--queue'] ?? (config('queue.connections', [])[$connection]['queue'] ?? 'default');
         $pauseFile = $this->directory.'/workerman-jobs-'.bin2hex(random_bytes(8)).'.paused';
-        $pools = array_map(static function (array $supervisor): array {
-            $options = $supervisor['options'];
-            $connection = $options['connection'];
-
-            return [
-                'name' => $supervisor['name'],
-                'connection' => $connection,
-                'queues' => $options['--queue'] ?? (config('queue.connections', [])[$connection]['queue'] ?? 'default'),
-                'workers' => $supervisor['workers'],
-            ];
-        }, $supervisors);
+        $pool = [
+            'name' => $this->supervisor ?? $options['--name'],
+            'connection' => $connection,
+            'queues' => $queues,
+            'workers' => $workers,
+        ];
+        $supervisor = ['name' => $pool['name'], 'workers' => $workers, 'options' => $options];
         $command = [
             PHP_BINARY,
             dirname(__DIR__, 2).'/bin/workerman-queue.php',
@@ -70,14 +78,18 @@ final class WorkermanJobs implements QueueRunner
             base_path(),
             $this->directory.'/workerman-jobs.pid',
             $pauseFile,
-            json_encode($supervisors, JSON_THROW_ON_ERROR),
+            json_encode([$supervisor], JSON_THROW_ON_ERROR),
             $this->standalone ? '1' : '0',
         ];
 
         try {
-            $environment = $this->standalone ? ['APP_ENV' => app()->environment()] : [];
-
-            return $this->process->run($command, $environment, $output, ['pause' => $pauseFile, 'pools' => $pools] + $metadata);
+            return $this->process->run(
+                $command,
+                ['APP_ENV' => app()->environment()],
+                $output,
+                ['pause' => $pauseFile, 'pools' => [$pool], 'supervisor' => $this->supervisor],
+                monitor: $monitor,
+            );
         } finally {
             if ($this->standalone) {
                 (new Filesystem)->deleteDirectory($this->directory);
@@ -104,18 +116,11 @@ final class WorkermanJobs implements QueueRunner
                 'pid' => $state['pid'],
                 'status' => is_file($pause) ? 'paused' : 'running',
                 'supervisors' => $state['metadata']['pools'] ?? [],
+                'supervisor' => $state['metadata']['supervisor'] ?? null,
             ];
         }
 
         return $pools;
-    }
-
-    public function status(): array
-    {
-        $state = $this->active();
-        $status = is_file($state['pause']) ? 'Paused' : 'Running';
-
-        return array_map(fn ($queue) => [$queue, $status], $state['queues']);
     }
 
     public function setPaused(bool $paused): void
@@ -134,13 +139,6 @@ final class WorkermanJobs implements QueueRunner
         }
     }
 
-    public function stop(bool $wait = false): bool
-    {
-        $state = $this->active();
-
-        return $this->process->stop(SIGQUIT, $wait ? $state['wait'] : 0);
-    }
-
     public function stopChild(): void
     {
         $this->process->stopChild(SIGQUIT);
@@ -156,53 +154,6 @@ final class WorkermanJobs implements QueueRunner
         return $state['metadata'];
     }
 
-    private function supervisors(string $environment): array
-    {
-        $plan = HorizonSupervisors::forEnvironment($environment) ?: ['default' => []];
-        $connections = config('queue.connections', []);
-        $supervisors = [];
-
-        foreach ($plan as $name => $supervisor) {
-            $workers = (int) ($supervisor['maxProcesses'] ?? $supervisor['processes'] ?? 1);
-            if ($workers < 1) {
-                continue;
-            }
-
-            $connection = $supervisor['connection'] ?? config('queue.default');
-            $definition = $connections[$connection] ?? [];
-            if (! $this->canWorkConnection($definition)) {
-                throw new RuntimeException("Workerman needs a Laravel worker connection for supervisor [$name]. Check queue connection [$connection].");
-            }
-
-            $queues = $supervisor['queue'] ?? $definition['queue'] ?? 'default';
-            $backoff = $supervisor['backoff'] ?? 0;
-            $supervisors[] = [
-                'name' => $name,
-                'workers' => $workers,
-                'options' => [
-                    'connection' => $connection,
-                    '--queue' => is_array($queues) ? implode(',', $queues) : $queues,
-                    '--name' => $name,
-                    '--timeout' => (int) ($supervisor['timeout'] ?? 60),
-                    '--sleep' => $supervisor['sleep'] ?? 1,
-                    '--rest' => $supervisor['rest'] ?? 0,
-                    '--backoff' => is_array($backoff) ? implode(',', $backoff) : $backoff,
-                    '--tries' => $supervisor['tries'] ?? 1,
-                    '--memory' => $supervisor['memory'] ?? 128,
-                    '--max-jobs' => $supervisor['maxJobs'] ?? 0,
-                    '--max-time' => $supervisor['maxTime'] ?? 0,
-                    '--force' => $supervisor['force'] ?? false,
-                ],
-            ];
-        }
-
-        if ($supervisors === []) {
-            throw new RuntimeException('Define an enabled queue supervisor in config/horizon.php.');
-        }
-
-        return $supervisors;
-    }
-
     private function ensureInstalled(): void
     {
         if (! class_exists(Worker::class)) {
@@ -210,10 +161,13 @@ final class WorkermanJobs implements QueueRunner
         }
     }
 
-    private function canWorkConnection(array $definition): bool
+    private function ensureWorkerConnection(string $connection): void
     {
-        return isset($definition['driver'])
-            && ! RoadRunnerConnection::manages($definition)
-            && ! in_array($definition['driver'], ['sync', 'null', 'deferred', 'background'], true);
+        $definition = config('queue.connections', [])[$connection] ?? [];
+        if (! isset($definition['driver'])
+            || RoadRunnerConnection::manages($definition)
+            || in_array($definition['driver'], ['sync', 'null', 'deferred', 'background'], true)) {
+            throw new RuntimeException("Workerman needs a Laravel worker connection. Check queue connection [$connection].");
+        }
     }
 }

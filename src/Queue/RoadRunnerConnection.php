@@ -7,7 +7,7 @@ use RuntimeException;
 
 final class RoadRunnerConnection
 {
-    public function __construct(private readonly array $connection) {}
+    public function __construct(private readonly array $connection, private readonly ?string $dataDirectory = null) {}
 
     public static function manages(array $connection): bool
     {
@@ -60,7 +60,8 @@ final class RoadRunnerConnection
             'nats' => ['subject' => $queue, 'stream' => $queue],
             'kafka' => ['consumer_options' => ['topics' => [$queue]]],
             'beanstalk' => ['tube' => $queue],
-            'boltdb' => ['file' => storage_path('framework/propane/roadrunner-jobs/queue-'.rawurlencode($queue).'.db')],
+            'boltdb' => ['file' => ($this->dataDirectory ?? storage_path('framework/propane/roadrunner-jobs'))
+                .'/queue-'.rawurlencode($queue).'.db'],
             default => [],
         };
 
