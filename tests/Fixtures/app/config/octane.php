@@ -12,6 +12,8 @@ return [
         'event_loop' => env('PROPANE_TEST_WORKERMAN_EVENT_LOOP'),
     ],
 
+    'frankenphp' => json_decode(env('PROPANE_TEST_FRANKENPHP_CONFIG', '[]'), true, flags: JSON_THROW_ON_ERROR),
+
     'roadrunner' => [
         'binary' => env('PROPANE_TEST_RR_BINARY'),
         'endure' => ['grace_period' => '4s'],

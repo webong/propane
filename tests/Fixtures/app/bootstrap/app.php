@@ -17,7 +17,7 @@ use Workerman\Worker;
 $app = Application::configure(basePath: dirname(__DIR__))
     ->withProviders([PropaneServiceProvider::class])
     ->withRouting(using: static function (): void {
-        Route::match(['GET', 'POST'], '/probe', static function (Request $request): array {
+        Route::match(['GET', 'POST'], '/probe/{pool?}', static function (Request $request): array {
             $previous = app()->bound('propane.test.request') ? app('propane.test.request') : null;
             app()->instance('propane.test.request', $request->input('value'));
 

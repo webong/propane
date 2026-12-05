@@ -1,6 +1,6 @@
 # Propane
 
-Propane runs Laravel net procedures and job queues on Workerman or RoadRunner. Use Laravel's `queue:work` for jobs, add Horizon for supervisor controls, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
+Propane runs Laravel net procedures and job queues on Workerman or RoadRunner. It also configures FrankenPHP for HTTP procedures. Use Octane for HTTP, Laravel’s `queue:work` for jobs, and Horizon for queue supervision.
 
 ## Install
 
@@ -10,32 +10,68 @@ Propane requires Laravel 13 and PHP 8.3 or newer with `pcntl` and `posix` on Lin
 composer require webong/propane:dev-main
 ```
 
-Propane installs without a worker runtime. Add the packages for the drivers you use. Propane extends the commands from Octane and Horizon when the app installs those packages. RoadRunner also needs an `rr` binary in the app directory or on `PATH`.
+Propane installs without a worker runtime. Add the packages for the drivers you use. Propane extends the commands from Octane and Horizon when the app installs those packages.
 
-## Run HTTP with Octane
+For HTTP, `octane:start` runs in the foreground. Use `octane:status`, `octane:reload`, and `octane:stop` to manage the server. Reloading restarts workers with the active configuration.
 
-For Workerman HTTP, install Octane and Workerman.
+## FrankenPHP
+
+### Procedures (HTTP)
+
+Install Laravel Octane.
+
+```sh
+composer require laravel/octane:^2.26
+```
+
+Make the FrankenPHP binary available in the app directory or on `PATH` and set `OCTANE_SERVER=frankenphp`. Octane starts FrankenPHP and runs its Laravel HTTP workers.
+
+Add the settings you need to `config/octane.php`.
+
+```php
+'frankenphp' => [
+    'num_threads' => 2,
+    'max_threads' => 12,
+    'max_wait_time' => '2s',
+    'metrics' => true,
+    'pools' => [
+        'reports' => [
+            'paths' => ['/reports', '/reports/*'],
+            'workers' => 2,
+            'max_threads' => 2,
+        ],
+    ],
+],
+```
+
+```sh
+php artisan octane:start --server=frankenphp --workers=4
+php artisan octane:status --server=frankenphp
+```
+
+Propane writes `storage/framework/propane/frankenphp/Caddyfile` at startup when this configuration is present. An explicit `--caddyfile` takes precedence. Octane continues to control the default worker count and request limit. `num_threads` starts threads for requests outside the worker pools, and `max_threads` caps threads across the process. `max_wait_time` limits how long a request waits for a free PHP thread. `max_threads` also accepts `auto`. [FrankenPHP thread configuration](https://frankenphp.dev/docs/config/)
+
+Each named pool reserves its own workers for the configured paths. Set the pool's optional `max_threads` to cap its concurrency. Include both `/reports` and `/reports/*` to cover the endpoint and its subpaths. Other Laravel requests go to Octane's default pool. With `metrics` enabled, `octane:status` reads the local Caddy admin endpoint and displays ready and busy workers, waiting HTTP requests, and worker restarts per pool. [FrankenPHP worker metrics](https://frankenphp.dev/docs/metrics/)
+
+## Workerman
+
+### Procedures (HTTP)
+
+Install Octane and Workerman.
 
 ```sh
 composer require laravel/octane:^2.26 workerman/workerman:^5.2
 ```
 
-For RoadRunner HTTP, install Octane and the RoadRunner PHP HTTP worker.
+Set `OCTANE_SERVER=workerman`. Use Octane settings and command options to set the host, port, worker count, and request limits.
 
 ```sh
-composer require laravel/octane:^2.26 roadrunner/http:^4.2
+php artisan octane:start --server=workerman
 ```
 
-Set `OCTANE_SERVER=workerman` or `OCTANE_SERVER=roadrunner`. Use Octane settings and command options to set the host, port, worker count, and request limits. Set `roadrunner.binary` in `config/octane.php` to choose the RoadRunner executable. Use `roadrunner.http` for RoadRunner-specific HTTP options such as middleware, static files, or RPC.
+The Workerman adapter buffers responses, including streamed responses and file downloads. Use a reverse proxy for Workerman TLS and static assets.
 
-```sh
-php artisan octane:start
-php artisan octane:status
-php artisan octane:reload
-php artisan octane:stop
-```
-
-`octane:start` runs in the foreground. `octane:reload` reloads the workers using the active configuration. The Workerman adapter buffers responses, including streamed responses and file downloads. Use a reverse proxy for Workerman TLS and static assets.
+#### Event loops
 
 To choose the Workerman HTTP event loop, add this entry to `config/octane.php`.
 
@@ -56,9 +92,9 @@ With coroutine event loops, each worker handles one Laravel request at a time to
 
 If Xdebug crashes a Swoole worker in Sail, start Octane with `XDEBUG_MODE=off`.
 
-If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octane:reload` needs `roadrunner/goridge` for RPC. `roadrunner/http` normally installs it through its dependencies.
+<a name="workerman-queues"></a>
 
-## Run Laravel queues with Workerman
+### Queues (jobs)
 
 Install Workerman to run Laravel queue workers under Workerman.
 
@@ -66,7 +102,7 @@ Install Workerman to run Laravel queue workers under Workerman.
 composer require workerman/workerman:^5.2
 ```
 
-### Start a worker with `queue:work`
+#### Start a worker with `queue:work`
 
 Add `'runner' => 'workerman'` to an existing queue connection in `config/queue.php`. Keep that connection's Laravel driver, such as `redis` or `database`. Dispatch jobs to the connection as usual.
 
@@ -86,11 +122,11 @@ php artisan queue:work redis --once
 
 Each command starts one foreground Workerman worker and exits when Laravel's worker exits. Laravel handles queue options, job events, retries, timeouts, and exit limits such as `--max-jobs` and `--stop-when-empty`. Horizon is optional.
 
-`queue:work` and Horizon both read the optional `event_loop` setting from the queue connection. The default is `select`. Use `auto` to choose `event` when its PHP extension is loaded and `select` otherwise. You can also choose `event`, `ev`, `fiber`, `swoole`, or `swow` with the same requirements as [Workerman HTTP](#run-http-with-octane).
+`queue:work` and Horizon both read the optional `event_loop` setting from the queue connection. The default is `select`. Use `auto` to choose `event` when its PHP extension is loaded and `select` otherwise. You can also choose `event`, `ev`, `fiber`, `swoole`, or `swow` with the same [event loop requirements](#event-loops).
 
 The default `concurrency` is `1`. Each PHP worker runs one job at a time with Laravel's process-level timeouts. To run ordinary Laravel jobs in parallel, start multiple `queue:work` processes or set `maxProcesses` on a Horizon supervisor. Rebuild Laravel's config cache if you use it, then restart the worker or Horizon to apply changes.
 
-### Start a worker pool with `horizon`
+#### Start a worker pool with `horizon`
 
 Install `laravel/horizon` to use supervisor settings and management commands.
 
@@ -124,7 +160,7 @@ php artisan horizon:terminate --wait
 
 Horizon sends pause, continue, and termination commands to its supervisors. Workerman uses the supervisor's `sleep` setting to poll Redis so an idle worker can respond to lifecycle commands. Horizon uses Redis to store supervisor state.
 
-### Run Laravel jobs in the same process
+#### Run Laravel jobs in the same process
 
 Set `concurrency` above `1` on a Workerman queue connection. Use a thread-safe PHP CLI build (ZTS) and Swoole 6.2 or newer built with `--enable-swoole-thread`. Each thread boots its own Laravel application and processes jobs with the usual scoped bindings, facades, middleware, and queue events. Existing jobs keep their `handle()` methods.
 
@@ -143,7 +179,27 @@ The job's `$timeout` or the worker's `--timeout` sets a cooperative deadline for
 
 Run `php artisan queue:work fetch` or point a Horizon supervisor at the `fetch` connection. The limit applies to each PHP worker, so two Horizon processes with `concurrency` set to `4` can run up to eight jobs at once.
 
-## Run RoadRunner Jobs
+## RoadRunner
+
+Put the `rr` binary in the app directory or on `PATH`. You can also set its path in the configuration for each workload.
+
+### Procedures (HTTP)
+
+Install Octane and the RoadRunner PHP HTTP worker.
+
+```sh
+composer require laravel/octane:^2.26 roadrunner/http:^4.2
+```
+
+Set `OCTANE_SERVER=roadrunner`. Use Octane settings and command options to set the host, port, worker count, and request limits. Set `roadrunner.binary` in `config/octane.php` to choose the RoadRunner executable. Use `roadrunner.http` for RoadRunner-specific HTTP options such as middleware, static files, or RPC.
+
+```sh
+php artisan octane:start --server=roadrunner
+```
+
+If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octane:reload` needs `roadrunner/goridge` for RPC. `roadrunner/http` normally installs it through its dependencies.
+
+### Queues (jobs)
 
 Install the RoadRunner Jobs package in each app that dispatches or consumes jobs.
 
@@ -209,7 +265,7 @@ Use the same `rpc` address for the producer apps and the consumer process. It de
 
 Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish options on an individual job.
 
-### Choose a queue lifecycle
+#### Choose a queue lifecycle
 
 | Lifecycle | Use it when | Tradeoff |
 |---|---|---|
@@ -224,7 +280,7 @@ composer require roadrunner-php/laravel-bridge:^6.8
 
 The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process. Existing `queue` lifecycle settings are accepted as an alias for `native`.
 
-### Start a worker with `queue:work`
+#### Start a worker with `queue:work`
 
 ```sh
 php artisan queue:work roadrunner --queue=mail,default --tries=3 --backoff=5
@@ -238,7 +294,7 @@ You can omit the connection name when RoadRunner is the default queue connection
 - `--once`, `--max-jobs`, and `--max-time` stop the command. The job limit counts attempts, including retries. The time limit lets an active attempt finish.
 - `--stop-when-empty` and, where available in Laravel, `--stop-when-empty-for` use the broker counts reported by RoadRunner. The accuracy of these counts depends on the pipeline driver. `--sleep` controls the empty wait and idle checks. Delayed jobs can become available after these commands exit. Use a persistent broker to keep jobs across RoadRunner restarts.
 
-### Start a worker pool with `horizon`
+#### Start a worker pool with `horizon`
 
 Install `laravel/horizon` in the app to use these commands with RoadRunner Jobs.
 
@@ -256,7 +312,7 @@ RoadRunner starts one process per connection. Supervisors sharing that connectio
 
 Choose either Horizon or a standalone `queue:work` for each RoadRunner connection. Horizon commands control the workers started by Horizon. Dispatching to a paused pipeline leaves it paused. Set RoadRunner's `endure.grace_period` to allow jobs to finish on shutdown.
 
-## Generated configuration
+### Generated configuration
 
 Propane writes `.rr.yaml` with mode `0600` under `storage/framework/propane/roadrunner-http` for HTTP and `storage/framework/propane/roadrunner-jobs/connection-<name>` for each queue connection. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
 
@@ -280,3 +336,5 @@ PROPANE_TEST_RR=/path/to/rr PROPANE_TEST_REDIS_PORT=6379 composer test
 ```
 
 The tests boot isolated Laravel apps. They cover request isolation, queue dispatch, worker recycling, retry, and graceful shutdown. Setting `PROPANE_TEST_RR` enables RoadRunner integration tests. Setting `PROPANE_TEST_REDIS_PORT` with phpredis enabled adds the Redis queue test against a local Redis instance.
+
+Set `PROPANE_TEST_FRANKENPHP` to a FrankenPHP binary to run the HTTP configuration, pool, and status integration tests. These tests use FrankenPHP 1.14.

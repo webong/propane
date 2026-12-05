@@ -3,6 +3,7 @@
 namespace Webong\Propane\Console;
 
 use Laravel\Octane\Commands\StatusCommand;
+use Webong\Propane\Http\FrankenPhpMetrics;
 
 final class StatusServer extends StatusCommand
 {
@@ -12,7 +13,19 @@ final class StatusServer extends StatusCommand
     {
         $server = $this->managedServer();
         if ($server === null) {
-            return parent::handle();
+            $result = parent::handle();
+            if ((int) $result === self::SUCCESS
+                && ($this->option('server') ?: config('octane.server')) === 'frankenphp'
+                && config('octane.frankenphp.metrics') === true) {
+                $workers = app(FrankenPhpMetrics::class)->workers();
+                if ($workers === []) {
+                    $this->components->warn('FrankenPHP worker metrics are unavailable.');
+                } else {
+                    $this->table(['Pool', 'Ready', 'Busy', 'Waiting', 'Restarts'], $workers);
+                }
+            }
+
+            return $result;
         }
 
         if (! $server->running()) {

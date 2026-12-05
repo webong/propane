@@ -5,6 +5,7 @@ namespace Webong\Propane\Console;
 use InvalidArgumentException;
 use Laravel\Octane\Commands\StartCommand;
 use RuntimeException;
+use Webong\Propane\Http\FrankenPhpCaddyfile;
 use Webong\Propane\Http\RoadRunnerServer;
 use Webong\Propane\Http\WorkermanServer;
 
@@ -62,5 +63,25 @@ final class StartServer extends StartCommand
         $this->server?->stopChild();
 
         return false;
+    }
+
+    protected function startFrankenPhpServer()
+    {
+        $settings = config('octane.frankenphp') ?? [];
+        if ($settings === [] || $this->option('caddyfile')) {
+            return parent::startFrankenPhpServer();
+        }
+
+        try {
+            $path = app(FrankenPhpCaddyfile::class)->write($settings);
+        } catch (InvalidArgumentException | RuntimeException $exception) {
+            $this->components->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $this->input->setOption('caddyfile', $path);
+
+        return parent::startFrankenPhpServer();
     }
 }

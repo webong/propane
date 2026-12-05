@@ -49,7 +49,7 @@ Each main case used two PHP execution slots pinned to two vCPUs. Native Laravel 
 | SQS, Beanstalkd | The same Laravel and Workerman setups plus both RoadRunner lifecycles |
 | Memory, BoltDB, NSQ, NATS JetStream, RabbitMQ, Kafka, Google Pub/Sub | Both RoadRunner lifecycles |
 
-Workerman `auto` resolved to Event. Queue trials used explicit Event for that scheduling path. RabbitMQ and AMQP select the same RoadRunner driver. RoadRunner's Redis plugin serves key-value storage. SQS and Pub/Sub used local emulators. Redis persistence was disabled, and PostgreSQL used disposable tables. [Propane queue configuration](../../README.md#run-laravel-queues-with-workerman) · [Revolt backends](https://revolt.run/extensions)
+Workerman `auto` resolved to Event. Queue trials used explicit Event for that scheduling path. RabbitMQ and AMQP select the same RoadRunner driver. RoadRunner's Redis plugin serves key-value storage. SQS and Pub/Sub used local emulators. Redis persistence was disabled, and PostgreSQL used disposable tables. [Propane queue configuration](../../README.md#workerman-queues) · [Revolt backends](https://revolt.run/extensions)
 
 ### Short-job drain rates
 
