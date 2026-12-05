@@ -1,6 +1,6 @@
 {
     "name": "webong/propane",
-    "description": "Workerman and RoadRunner for Laravel HTTP and queue workers.",
+    "description": "High fuel to boost Laravel procedures and queues",
     "type": "library",
     "license": "proprietary",
     "require": {
