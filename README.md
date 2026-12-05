@@ -1,6 +1,6 @@
 # Propane
 
-Propane runs Laravel HTTP and queue workers on Workerman or RoadRunner. Use Laravel's `queue:work` for jobs, add Horizon for supervisor controls, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
+Propane runs Laravel net procedures and job queues on Workerman or RoadRunner. Use Laravel's `queue:work` for jobs, add Horizon for supervisor controls, or add Octane to serve HTTP with `octane:start`. Propane generates the RoadRunner configuration when each process starts.
 
 ## Install
 
@@ -8,13 +8,6 @@ Propane requires Laravel 13 and PHP 8.3 or newer with `pcntl` and `posix` on Lin
 
 ```sh
 composer require webong/propane:dev-main
-```
-
-To use a local checkout during development, configure a Composer path repository.
-
-```sh
-composer config repositories.propane path /path/to/propane
-composer require webong/propane:@dev
 ```
 
 Propane installs without a worker runtime. Add the packages for the drivers you use. Propane extends the commands from Octane and Horizon when the app installs those packages. RoadRunner also needs an `rr` binary in the app directory or on `PATH`.
@@ -170,7 +163,7 @@ QUEUE_CONNECTION=roadrunner
     'runner' => 'roadrunner',
     'queue' => env('RR_QUEUE', 'default'),
     'binary' => env('RR_BINARY'),
-    'lifecycle' => env('RR_QUEUE_LIFECYCLE', 'queue'),
+    'lifecycle' => env('RR_QUEUE_LIFECYCLE', 'native'),
     'after_commit' => false,
 ],
 ```
@@ -220,7 +213,7 @@ Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish optio
 
 | Lifecycle | Use it when | Tradeoff |
 |---|---|---|
-| `queue` (default) | You want Laravel's standard queue worker lifecycle. | Boots the console kernel and clears scoped bindings between jobs. |
+| `native` (default) | You want Laravel's standard queue worker lifecycle. | Boots the console kernel and clears scoped bindings between jobs. |
 | `octane` | Your jobs benefit from Octane's per-task sandbox or listeners such as `TaskReceived` and `TaskTerminated`. | The upstream Laravel bridge loads Octane. Each job runs in a cloned application container and triggers Octane's task listeners. |
 
 To use the Octane lifecycle, install the bridge and set `RR_QUEUE_LIFECYCLE=octane` in `.env`. The bridge also installs `roadrunner/jobs`.
@@ -229,7 +222,7 @@ To use the Octane lifecycle, install the bridge and set `RR_QUEUE_LIFECYCLE=octa
 composer require roadrunner-php/laravel-bridge:^6.8
 ```
 
-The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process.
+The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process. Existing `queue` lifecycle settings are accepted as an alias for `native`.
 
 ### Start a worker with `queue:work`
 

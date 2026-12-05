@@ -644,7 +644,11 @@ final class RuntimeTest extends TestCase
 
     public static function roadRunnerLifecycles(): array
     {
-        return ['queue' => ['queue'], 'octane' => ['octane']];
+        return [
+            'native' => ['native'],
+            'octane' => ['octane'],
+            'legacy queue alias' => ['queue'],
+        ];
     }
 
     #[DataProvider('roadRunnerLifecycles')]

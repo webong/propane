@@ -56,10 +56,11 @@ final class RoadRunnerJobs implements QueueRunner
         ?Closure $monitor = null,
     ): int {
         $connection = $this->connection();
-        $lifecycle = $connection['lifecycle'] ?? 'queue';
-        if (! in_array($lifecycle, ['queue', 'octane'], true)) {
-            throw new RuntimeException('The RoadRunner queue lifecycle must be queue or octane.');
-        }
+        $lifecycle = match ($connection['lifecycle'] ?? 'native') {
+            'native', 'queue' => 'native',
+            'octane' => 'octane',
+            default => throw new RuntimeException('The RoadRunner queue lifecycle must be native or octane.'),
+        };
         if ($lifecycle === 'octane' && ! class_exists(OctaneWorker::class)) {
             throw new RuntimeException('Install roadrunner-php/laravel-bridge to use the Octane queue lifecycle.');
         }
