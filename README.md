@@ -275,6 +275,10 @@ Install and configure Laravel Horizon, including its Redis connection, then open
 
 Job history begins when the integration observes a Laravel job being queued or executed. Use Horizon's `horizon:snapshot` schedule to collect chart data. [Laravel Horizon documentation](https://laravel.com/docs/13.x/horizon)
 
+## Benchmarks
+
+See the [benchmark reports](benchmarks/README.md) for Workerman event loops, RoadRunner, and stock Octane. The reports include HTTP and gRPC throughput, queue drain rates, and worker scaling.
+
 ## Verify
 
 ```sh

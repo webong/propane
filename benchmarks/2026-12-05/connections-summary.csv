@@ -1,0 +1,29 @@
+case,trial,target,confirmed,first_still_served,error
+select,1,1200,1023,False,ConnectionResetError: [Errno 104] Connection reset by peer
+event,1,1200,1200,True,
+ev,1,1200,1200,True,
+fiber,1,1200,1010,False,ConnectionResetError: [Errno 104] Connection reset by peer
+swoole,1,1200,1200,True,
+swow,1,1200,1200,True,
+auto,1,1200,1200,True,
+rr-propane,1,1200,1200,True,
+rr-stock,1,1200,1200,True,
+select,2,1200,1023,False,ConnectionResetError: [Errno 104] Connection reset by peer
+event,2,1200,1200,True,
+ev,2,1200,1200,True,
+fiber,2,1200,1010,False,ConnectionResetError: [Errno 104] Connection reset by peer
+swoole,2,1200,1200,True,
+swow,2,1200,1200,True,
+auto,2,1200,1200,True,
+rr-propane,2,1200,1200,True,
+rr-stock,2,1200,1200,True,
+fiber-event,1,1200,1200,True,
+fiber-ev,1,1200,1200,True,
+fiber-event,2,1200,1200,True,
+fiber-ev,2,1200,1200,True,
+octane-swoole,1,1200,1200,True,
+octane-frankenphp,1,1200,1200,True,
+octane-swoole,2,1200,1200,True,
+octane-frankenphp,2,1200,1200,True,
+fiber-uv,1,1200,1200,True,
+fiber-uv,2,1200,1200,True,
