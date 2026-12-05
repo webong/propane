@@ -1,11 +1,8 @@
 <?php
 
-use Illuminate\Contracts\Console\Kernel;
-use Illuminate\Foundation\Bootstrap\LoadConfiguration;
-use Illuminate\Queue\Events\Looping;
-use Symfony\Component\Console\Output\ConsoleOutput;
-use Webong\Propane\Queue\WorkermanJobs;
-use Workerman\Events\Select;
+use Webong\Propane\Queue\WorkermanConcurrentJobs;
+use Webong\Propane\Queue\WorkermanQueueApplication;
+use Workerman\Events;
 use Workerman\Worker;
 
 [, , $basePath, $pidFile, $pauseFile, $supervisors] = $argv;
@@ -13,7 +10,6 @@ require $basePath.'/vendor/autoload.php';
 
 Worker::$pidFile = $pidFile;
 Worker::$logFile = dirname($pidFile).'/workerman-jobs.log';
-Worker::$eventLoopClass = Select::class;
 
 if (($argv[6] ?? null) === '1') {
     // Propagate Laravel's exit status when the standalone worker exits.
@@ -32,8 +28,19 @@ foreach (json_decode($supervisors, true, flags: JSON_THROW_ON_ERROR) as $supervi
     $worker = new Worker;
     $worker->name = 'Propane queue '.$supervisor['name'];
     $worker->count = $supervisor['workers'];
-    $worker->onWorkerStart = static function () use ($basePath, $pauseFile, $supervisor): void {
+    $worker->eventLoop = $argv[7] ?? null;
+    $concurrency = $supervisor['concurrency'] ?? 1;
+    $worker->onWorkerStart = static function () use ($basePath, $pauseFile, $supervisor, $concurrency): void {
+        if ($concurrency > 1) {
+            WorkermanConcurrentJobs::launch($basePath, $pauseFile, $supervisor['options'], $concurrency);
+        }
+
         $stopping = false;
+        // Laravel handles these signals while a job or the queue poll is running.
+        $loop = Worker::getEventLoop();
+        foreach ([SIGQUIT, SIGTERM, SIGINT, SIGUSR2] as $signal) {
+            $loop->offSignal($signal);
+        }
         pcntl_async_signals(true);
         foreach ([SIGQUIT, SIGTERM, SIGINT] as $signal) {
             pcntl_signal($signal, static function () use (&$stopping): void {
@@ -41,37 +48,22 @@ foreach (json_decode($supervisors, true, flags: JSON_THROW_ON_ERROR) as $supervi
             });
         }
 
-        $app = require $basePath.'/bootstrap/app.php';
-        $app['events']->listen(Looping::class, static function () use ($app, $pauseFile, &$stopping): ?bool {
-            if ($stopping) {
-                $app['queue.worker']->shouldQuit = true;
+        $shouldStop = static function () use (&$stopping): bool {
+            return $stopping;
+        };
+        $status = WorkermanQueueApplication::run($basePath, $pauseFile, $supervisor['options'], $shouldStop);
 
-                return false;
+        if ($loop instanceof Events\Swoole || $loop instanceof Events\Swow) {
+            // In these loops exit() inside a coroutine does not exit the PHP worker.
+            if ($status !== 0) {
+                register_shutdown_function(static fn () => exit($status));
             }
+            Worker::stopAll();
 
-            clearstatcache(true, $pauseFile);
-
-            return is_file($pauseFile) ? false : null;
-        });
-
-        $connection = $supervisor['options']['connection'];
-        $app->afterBootstrapping(LoadConfiguration::class, static function ($app) use ($connection): void {
-            // Poll between jobs so an idle Redis worker can observe pause and shutdown.
-            $path = 'queue.connections.'.$connection;
-            if ($app['config']->get($path.'.driver') === 'redis') {
-                $app['config']->set($path.'.block_for', null);
-            }
-        });
-
-        $kernel = $app->make(Kernel::class);
-        $app->instance(WorkermanJobs::WORKER_CONTEXT, true);
-        $kernel->bootstrap();
-
-        if ($stopping) {
-            exit(0);
+            return;
         }
 
-        exit($kernel->call('queue:work', $supervisor['options'], new ConsoleOutput));
+        exit($status);
     };
 }
 

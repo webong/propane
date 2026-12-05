@@ -4,6 +4,7 @@ namespace Webong\Propane\Console;
 
 use Illuminate\Console\OutputStyle;
 use Illuminate\Queue\Console\WorkCommand;
+use InvalidArgumentException;
 use RuntimeException;
 use Spiral\RoadRunner\Jobs\Exception\JobsException;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -83,7 +84,7 @@ final class WorkQueue extends WorkCommand
                 $output = $type === Process::ERR ? $this->output->getErrorStyle() : $this->output;
                 $output->write($line, false, OutputInterface::OUTPUT_RAW);
             });
-        } catch (RuntimeException $exception) {
+        } catch (InvalidArgumentException | RuntimeException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;

@@ -7,6 +7,7 @@ use InvalidArgumentException;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Webong\Propane\Process\ForegroundProcess;
+use Webong\Propane\Workerman\EventLoop;
 use Workerman\Worker;
 
 final class WorkermanServer
@@ -32,6 +33,7 @@ final class WorkermanServer
             throw new InvalidArgumentException('Workerman requires an IP address, a valid port, and positive worker and max-request counts.');
         }
 
+        $eventLoop = EventLoop::resolve(config('octane.workerman.event_loop') ?? 'auto', 'octane.workerman.event_loop');
         $host = str_contains($host, ':') ? '['.trim($host, '[]').']' : $host;
         $command = [
             PHP_BINARY,
@@ -42,6 +44,7 @@ final class WorkermanServer
             "$host:$port",
             (string) $workers,
             (string) $maxRequests,
+            ...($eventLoop === null ? [] : [$eventLoop]),
         ];
         $environment = [
             'APP_ENV' => app()->environment(),

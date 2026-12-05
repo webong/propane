@@ -8,6 +8,10 @@ return [
     'max_requests' => 30,
     'max_execution_time' => 15,
 
+    'workerman' => [
+        'event_loop' => env('PROPANE_TEST_WORKERMAN_EVENT_LOOP'),
+    ],
+
     'roadrunner' => [
         'binary' => env('PROPANE_TEST_RR_BINARY'),
         'endure' => ['grace_period' => '4s'],

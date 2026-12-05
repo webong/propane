@@ -8,7 +8,7 @@ return [
             'connection' => env('PROPANE_TEST_HORIZON_CONNECTION', env('QUEUE_CONNECTION', 'roadrunner')),
             'queue' => ['default', 'mail'],
             'maxProcesses' => 1,
-            'maxJobs' => 1,
+            'maxJobs' => env('PROPANE_TEST_HORIZON_MAX_JOBS', 1),
             'tries' => 2,
         ],
     ],

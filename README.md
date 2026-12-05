@@ -44,6 +44,25 @@ php artisan octane:stop
 
 `octane:start` runs in the foreground. `octane:reload` reloads the workers using the active configuration. The Workerman adapter buffers responses, including streamed responses and file downloads. Use a reverse proxy for Workerman TLS and static assets.
 
+To choose the Workerman HTTP event loop, add this entry to `config/octane.php`.
+
+```php
+'workerman' => [
+    'event_loop' => env('OCTANE_WORKERMAN_EVENT_LOOP', 'auto'),
+],
+```
+
+| Event loop | Requirement |
+| --- | --- |
+| `auto` | Uses `event` when its PHP extension is loaded and `select` otherwise. |
+| `select` | Uses PHP's built-in stream selection. |
+| `event`, `ev`, `swoole`, `swow` | Load the corresponding PHP extension in the CLI runtime. |
+| `fiber` | Install the `revolt/event-loop` Composer package. |
+
+With coroutine event loops, each worker handles one Laravel request at a time to preserve Octane's request isolation. Rebuild Laravel's config cache if you use it, then stop and start Octane to apply a new event loop. [Workerman event loops](https://manual.workerman.net/doc/en/coroutine/coroutine.html)
+
+If Xdebug crashes a Swoole worker in Sail, start Octane with `XDEBUG_MODE=off`.
+
 If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octane:reload` needs `roadrunner/goridge` for RPC. `roadrunner/http` normally installs it through its dependencies.
 
 ## Run Laravel queues with Workerman
@@ -62,6 +81,7 @@ Add `'runner' => 'workerman'` to an existing queue connection in `config/queue.p
 'redis' => [
     'driver' => 'redis',
     'runner' => 'workerman',
+    'event_loop' => env('WORKERMAN_QUEUE_EVENT_LOOP', 'select'),
     // Keep the existing Redis connection and queue settings.
 ],
 ```
@@ -72,6 +92,10 @@ php artisan queue:work redis --once
 ```
 
 Each command starts one foreground Workerman worker and exits when Laravel's worker exits. Laravel handles queue options, job events, retries, timeouts, and exit limits such as `--max-jobs` and `--stop-when-empty`. Horizon is optional.
+
+`queue:work` and Horizon both read the optional `event_loop` setting from the queue connection. The default is `select`. Use `auto` to choose `event` when its PHP extension is loaded and `select` otherwise. You can also choose `event`, `ev`, `fiber`, `swoole`, or `swow` with the same requirements as [Workerman HTTP](#run-http-with-octane).
+
+The default `concurrency` is `1`. Each PHP worker runs one job at a time with Laravel's process-level timeouts. To run ordinary Laravel jobs in parallel, start multiple `queue:work` processes or set `maxProcesses` on a Horizon supervisor. Rebuild Laravel's config cache if you use it, then restart the worker or Horizon to apply changes.
 
 ### Start a worker pool with `horizon`
 
@@ -106,6 +130,25 @@ php artisan horizon:terminate --wait
 ```
 
 Horizon sends pause, continue, and termination commands to its supervisors. Workerman uses the supervisor's `sleep` setting to poll Redis so an idle worker can respond to lifecycle commands. Horizon uses Redis to store supervisor state.
+
+### Run Laravel jobs in the same process
+
+Set `concurrency` above `1` on a Workerman queue connection. Use a thread-safe PHP CLI build (ZTS) and Swoole 6.2 or newer built with `--enable-swoole-thread`. Each thread boots its own Laravel application and processes jobs with the usual scoped bindings, facades, middleware, and queue events. Existing jobs keep their `handle()` methods.
+
+```php
+'fetch' => [
+    'driver' => 'redis',
+    'runner' => 'workerman',
+    'connection' => 'default',
+    'queue' => 'fetch',
+    'retry_after' => 90,
+    'concurrency' => 4,
+],
+```
+
+The job's `$timeout` or the worker's `--timeout` sets a cooperative deadline for the handler and its middleware. Swoole can interrupt supported I/O. CPU-bound or unhooked calls can run until they return control. Leave `concurrency` at `1` for jobs that rely on Laravel's process-level timeout. Threads share process-wide settings such as the working directory and signals.
+
+Run `php artisan queue:work fetch` or point a Horizon supervisor at the `fetch` connection. The limit applies to each PHP worker, so two Horizon processes with `concurrency` set to `4` can run up to eight jobs at once.
 
 ## Run RoadRunner Jobs
 

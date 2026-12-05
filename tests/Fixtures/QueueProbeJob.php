@@ -5,6 +5,7 @@ namespace Webong\Propane\Tests\Fixtures;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use RuntimeException;
+use Workerman\Worker;
 
 final class QueueProbeJob implements ShouldQueue
 {
@@ -38,6 +39,7 @@ final class QueueProbeJob implements ShouldQueue
 
         file_put_contents($this->path, json_encode([
             'pid' => getmypid(),
+            'event_loop' => class_exists(Worker::class, false) ? Worker::$eventLoopClass : null,
             'attempts' => $this->attempts(),
             'connection' => $this->job->getConnectionName(),
             'queue' => $this->job->getQueue(),

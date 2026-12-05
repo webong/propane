@@ -11,6 +11,8 @@ use Laravel\Octane\Events\TaskTerminated;
 use Webong\Propane\PropaneServiceProvider;
 use Webong\Propane\Tests\Fixtures\QueueProbeJob;
 use Webong\Propane\Tests\Fixtures\RecordJob;
+use Workerman\Timer;
+use Workerman\Worker;
 
 $app = Application::configure(basePath: dirname(__DIR__))
     ->withProviders([PropaneServiceProvider::class])
@@ -19,7 +21,25 @@ $app = Application::configure(basePath: dirname(__DIR__))
             $previous = app()->bound('propane.test.request') ? app('propane.test.request') : null;
             app()->instance('propane.test.request', $request->input('value'));
 
-            return ['pid' => getmypid(), 'value' => $request->input('value'), 'previous' => $previous];
+            if ($request->boolean('hold')) {
+                touch(storage_path('probe.waiting'));
+                $release = storage_path('probe.release');
+                $deadline = hrtime(true) + 5_000_000_000;
+                while (! is_file($release)) {
+                    if (hrtime(true) >= $deadline) {
+                        throw new RuntimeException('The request probe did not receive its release signal.');
+                    }
+                    Timer::sleep(0.01);
+                    clearstatcache(true, $release);
+                }
+            }
+
+            return [
+                'pid' => getmypid(),
+                'value' => app('propane.test.request'),
+                'previous' => $previous,
+                'event_loop' => Worker::$eventLoopClass,
+            ];
         });
 
         Route::post('/enqueue', static function (Request $request): array {
@@ -46,6 +66,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
     })->withMiddleware()->withExceptions()->create();
 
 $app->scoped('propane.test.queue-scope', static fn () => new \stdClass);
+$app->alias('propane.test.queue-scope', \stdClass::class);
 
 $app->booted(static function () use ($app): void {
     if ($app->providerIsLoaded(HorizonServiceProvider::class)) {

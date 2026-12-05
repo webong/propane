@@ -4,12 +4,16 @@ namespace Webong\Propane\Tests;
 
 use Closure;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Queue\TimeoutExceededException;
+use Illuminate\Queue\Worker as LaravelWorker;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Revolt\EventLoop;
 use Spiral\Goridge\Exception\GoridgeException;
 use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Jobs\Exception\JobsException;
 use Spiral\RoadRunner\Jobs\Jobs;
+use Swoole\Thread;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
@@ -49,8 +53,36 @@ final class RuntimeTest extends TestCase
         }
     }
 
-    public function test_workerman_handles_requests_and_recycles_through_octane_commands(): void
+    public static function workermanEventLoops(): array
     {
+        return [
+            'default' => [null, null],
+            'auto' => ['auto', null],
+            'select' => ['select', 'Select'],
+            'event' => ['event', 'Event'],
+            'ev' => ['ev', 'Ev'],
+            ...self::workermanCoroutineEventLoops(),
+        ];
+    }
+
+    public static function workermanCoroutineEventLoops(): array
+    {
+        return [
+            'fiber' => ['fiber', 'Fiber'],
+            'swoole' => ['swoole', 'Swoole'],
+            'swow' => ['swow', 'Swow'],
+        ];
+    }
+
+    #[DataProvider('workermanEventLoops')]
+    public function test_workerman_handles_requests_and_recycles_through_octane_commands(?string $loop, ?string $class): void
+    {
+        if ($loop !== null) {
+            $this->requireWorkermanEventLoop($loop);
+            $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = $loop;
+            $this->artisan('config:cache')->mustRun();
+        }
+
         $port = $this->freePort();
         $master = $this->artisan('octane:start', '--port='.$port, '--workers=1', '--max-requests=3');
         $master->start();
@@ -58,6 +90,9 @@ final class RuntimeTest extends TestCase
         try {
             $first = $this->await($master, fn () => $this->request($port, 'first'));
             $this->assertSame('first', $first['value']);
+            if ($class !== null) {
+                $this->assertSame('Workerman\\Events\\'.$class, $first['event_loop']);
+            }
             $this->artisan('octane:status')->mustRun();
             $duplicate = $this->artisan('octane:start', '--port='.$port, '--workers=1');
             $this->assertSame(1, $duplicate->run());
@@ -93,15 +128,118 @@ final class RuntimeTest extends TestCase
         }
     }
 
-    public static function laravelQueueConnections(): array
+    public function test_workerman_rejects_an_unknown_event_loop_at_startup(): void
     {
-        return ['database' => ['database'], 'redis' => ['redis']];
+        $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = 'unknown';
+        $server = $this->artisan('octane:start', '--port='.$this->freePort());
+
+        $this->assertSame(1, $server->run());
+        $this->assertStringContainsString('octane.workerman.event_loop', $server->getOutput());
     }
 
-    #[DataProvider('laravelQueueConnections')]
-    public function test_workerman_runs_laravel_queues_through_horizon_commands(string $connection): void
+    public function test_workerman_reports_a_missing_event_loop_extension(): void
+    {
+        if (extension_loaded('ev')) {
+            $this->markTestSkipped('This test needs the PHP ev extension to be absent.');
+        }
+
+        $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = 'ev';
+        $server = $this->artisan('octane:start', '--port='.$this->freePort());
+
+        $this->assertSame(1, $server->run());
+        $this->assertStringContainsString('requires the PHP ev extension', $server->getOutput());
+    }
+
+    #[DataProvider('workermanCoroutineEventLoops')]
+    public function test_workerman_serializes_yielding_octane_requests(string $loop, string $class): void
+    {
+        $this->requireWorkermanEventLoop($loop);
+        $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = $loop;
+        $port = $this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $master->start();
+        $first = $second = null;
+
+        try {
+            $this->await($master, fn () => $this->request($port, 'ready'));
+            $first = $this->sendProbe($port, 'first', hold: true);
+            $this->await($master, fn () => is_file($this->appPath.'/storage/probe.waiting'));
+            $second = $this->sendProbe($port, 'second');
+            $read = [$second];
+            $write = $except = null;
+            $this->assertSame(0, stream_select($read, $write, $except, 0, 200_000));
+            touch($this->appPath.'/storage/probe.release');
+
+            $held = $this->readProbe($first);
+            $next = $this->readProbe($second);
+            $this->assertSame('Workerman\\Events\\'.$class, $held['event_loop']);
+            $this->assertSame('first', $held['value']);
+            $this->assertSame('second', $next['value']);
+            $this->assertNull($next['previous']);
+            $this->assertSame($held['pid'], $next['pid']);
+        } finally {
+            touch($this->appPath.'/storage/probe.release');
+            foreach ([$first, $second] as $socket) {
+                if (is_resource($socket)) {
+                    fclose($socket);
+                }
+            }
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $master->stop(3);
+            }
+        }
+    }
+
+    private function requireWorkermanEventLoop(string $loop): void
+    {
+        if ($loop === 'fiber' && ! class_exists(EventLoop::class)) {
+            $this->markTestSkipped('Install revolt/event-loop to test the Workerman fiber event loop.');
+        }
+        if (in_array($loop, ['event', 'ev', 'swoole', 'swow'], true) && ! extension_loaded($loop)) {
+            $this->markTestSkipped("Load the PHP $loop extension to test its Workerman event loop.");
+        }
+    }
+
+    private function sendProbe(int $port, string $value, bool $hold = false)
+    {
+        $socket = stream_socket_client("tcp://127.0.0.1:$port");
+        $this->assertIsResource($socket);
+        stream_set_timeout($socket, 5);
+        $query = http_build_query(['value' => $value, 'hold' => $hold]);
+        fwrite($socket, "GET /probe?$query HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+
+        return $socket;
+    }
+
+    private function readProbe($socket): array
+    {
+        $response = stream_get_contents($socket);
+        $this->assertIsString($response);
+        $this->assertStringStartsWith('HTTP/1.1 200 ', $response, $response);
+
+        return json_decode(explode("\r\n\r\n", $response, 2)[1], true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public static function workermanHorizonConnections(): array
+    {
+        $connections = [
+            'database' => ['database', 'select', 'Select'],
+            'redis' => ['redis', 'auto', null],
+        ];
+        foreach (self::workermanCoroutineEventLoops() as $name => [$loop, $class]) {
+            $connections[$name] = ['database', $loop, $class];
+        }
+
+        return $connections;
+    }
+
+    #[DataProvider('workermanHorizonConnections')]
+    public function test_workerman_runs_laravel_queues_through_horizon_commands(string $connection, string $loop, ?string $class): void
     {
         $this->requireHorizonRedis();
+        $this->requireWorkermanEventLoop($loop);
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'] = $loop;
         $this->env['QUEUE_CONNECTION'] = $connection;
         $this->env['CACHE_STORE'] = 'file';
         $this->env['LOG_CHANNEL'] = 'single';
@@ -143,6 +281,8 @@ final class RuntimeTest extends TestCase
 
             $this->artisan('horizon:continue')->mustRun();
             $first = $this->readQueueProbe($master, 'first');
+            $class ??= extension_loaded('event') ? 'Event' : 'Select';
+            $this->assertSame('Workerman\\Events\\'.$class, $first['event_loop']);
             $this->assertSame($connection, $first['connection']);
             $this->assertStringEndsWith('mail', $first['queue']);
             $this->assertSame(1, $first['attempts']);
@@ -182,8 +322,14 @@ final class RuntimeTest extends TestCase
         return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
     }
 
-    public function test_workerman_queue_work_runs_and_exits_with_laravel_options_without_horizon(): void
+    #[DataProvider('workermanEventLoops')]
+    public function test_workerman_queue_work_runs_and_exits_with_laravel_options_without_horizon(?string $loop, ?string $class): void
     {
+        if ($loop !== null) {
+            $this->requireWorkermanEventLoop($loop);
+            $this->env['PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'] = $loop;
+        }
+
         $this->env['QUEUE_CONNECTION'] = 'database';
         $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
         $this->env['DB_CONNECTION'] = 'sqlite';
@@ -216,6 +362,8 @@ final class RuntimeTest extends TestCase
             $this->assertIsArray(json_decode($line, true, flags: JSON_THROW_ON_ERROR));
         }
         $probe = json_decode(file_get_contents($this->appPath.'/storage/retry'), true, flags: JSON_THROW_ON_ERROR);
+        $class ??= $loop === 'auto' && extension_loaded('event') ? 'Event' : 'Select';
+        $this->assertSame('Workerman\\Events\\'.$class, $probe['event_loop']);
         $this->assertSame('database', $probe['connection']);
         $this->assertSame('mail', $probe['queue']);
         $this->assertSame(2, $probe['attempts']);
@@ -226,6 +374,139 @@ final class RuntimeTest extends TestCase
         $this->assertFileDoesNotExist($this->appPath.'/storage/second');
         $this->artisan('queue:work', '--queue=mail', '--stop-when-empty', '--sleep=0')->mustRun();
         $this->assertFileExists($this->appPath.'/storage/second');
+
+        $worker = $this->artisan('queue:work', '--sleep=0', '--memory=1');
+        $this->assertSame(LaravelWorker::EXIT_MEMORY_LIMIT, $worker->run(), $worker->getErrorOutput());
+
+        (new Process([PHP_BINARY, '-r', $publish, 'drain'], $this->appPath, $this->env))->mustRun();
+        $worker = $this->artisan('queue:work', '--queue=mail', '--timeout=1', '--max-jobs=1', '--tries=1');
+        $this->assertSame(128 + SIGKILL, $worker->run(), $worker->getOutput().$worker->getErrorOutput());
+        $this->assertFileExists($this->appPath.'/storage/drain.started');
+        $this->assertFileDoesNotExist($this->appPath.'/storage/drain');
+    }
+
+    public function test_workerman_queue_rejects_an_unknown_event_loop_at_startup(): void
+    {
+        $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'] = 'invalid-loop';
+        $worker = $this->artisan('queue:work', 'database', '--once');
+
+        $this->assertSame(1, $worker->run());
+        $this->assertStringContainsString('queue.connections.database.event_loop', $worker->getOutput());
+    }
+
+    public function test_workerman_queue_concurrency_requires_swoole_thread_support(): void
+    {
+        if (class_exists(Thread::class, false) && version_compare(phpversion('swoole'), '6.2.0', '>=')) {
+            $this->markTestSkipped('This test needs PHP without Swoole thread support.');
+        }
+
+        $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_CONCURRENCY'] = '2';
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'] = 'select';
+        $worker = $this->artisan('queue:work', 'database', '--stop-when-empty');
+
+        $this->assertSame(1, $worker->run());
+        $this->assertStringContainsString('Swoole 6.2 or newer with thread support', $worker->getOutput());
+    }
+
+    public function test_workerman_concurrent_jobs_share_a_process_and_keep_separate_deadlines(): void
+    {
+        $this->requireSwooleThreads();
+        $this->configureConcurrentQueue();
+        file_put_contents($this->appPath.'/composer.json', json_encode([
+            'extra' => ['laravel' => ['dont-discover' => ['laravel/horizon', 'laravel/octane', 'roadrunner-php/laravel-bridge']]],
+        ], JSON_THROW_ON_ERROR));
+        $this->artisan('config:cache')->mustRun();
+        $this->publishConcurrentQueueProbes('slow', 'overlap', 'retry', 'ordinary');
+        $worker = $this->artisan('queue:work', 'redis', '--tries=2', '--max-jobs=5', '--sleep=0', '--json')->mustRun();
+
+        $slow = $this->readQueueProbe($worker, 'slow.failed');
+        $overlap = $this->readQueueProbe($worker, 'overlap');
+        $retry = $this->readQueueProbe($worker, 'retry');
+        $this->assertSame(TimeoutExceededException::class, $slow['exception']);
+        $this->assertSame($slow['pid'], $overlap['pid']);
+        $this->assertLessThan($slow['at'], $overlap['started']);
+        $this->assertGreaterThan($slow['at'], $overlap['finished']);
+        $this->assertGreaterThanOrEqual($slow['at'], (int) file_get_contents($this->appPath.'/storage/retry.first-attempt'));
+        $this->assertNull($overlap['previous']);
+        $this->assertNull($retry['previous']);
+        $this->assertSame('overlap', $overlap['state']);
+        $this->assertSame('retry', $retry['state']);
+        $this->assertSame('overlap', $overlap['facade']);
+        $this->assertSame('overlap', $overlap['config']);
+        $this->assertSame(2, $retry['attempts']);
+        $this->assertFileDoesNotExist($this->appPath.'/storage/slow');
+        $this->assertSame('redis', $this->readQueueProbe($worker, 'ordinary')['connection']);
+
+        $this->publishConcurrentQueueProbes('once-first', 'once-second');
+        $this->artisan('queue:work', 'redis', '--once')->mustRun();
+        $this->assertFileExists($this->appPath.'/storage/once-first');
+        $this->assertFileDoesNotExist($this->appPath.'/storage/once-second');
+    }
+
+    public function test_horizon_drains_concurrent_workerman_jobs(): void
+    {
+        $this->requireSwooleThreads();
+        $this->configureConcurrentQueue();
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'] = 'swoole';
+        $this->env['PROPANE_TEST_HORIZON_MAX_JOBS'] = '0';
+        $this->env['CACHE_STORE'] = 'file';
+        $master = $this->artisan('horizon');
+        $this->publishConcurrentQueueProbes('slow', 'overlap');
+        $master->start();
+
+        try {
+            $this->await($master, fn () => is_file($this->appPath.'/storage/overlap.started'));
+            $this->artisan('horizon:terminate', '--wait')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+            $slow = $this->readQueueProbe($master, 'slow.failed');
+            $overlap = $this->readQueueProbe($master, 'overlap');
+            $this->assertSame($slow['pid'], $overlap['pid']);
+            $this->assertLessThan($slow['at'], $overlap['started']);
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('horizon:terminate')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
+    private function requireSwooleThreads(): void
+    {
+        if (! class_exists(Thread::class, false) || version_compare(phpversion('swoole'), '6.2.0', '<')) {
+            $this->markTestSkipped('Use PHP with Zend Thread Safety and Swoole with thread support.');
+        }
+    }
+
+    private function configureConcurrentQueue(): void
+    {
+        if (! isset($this->env['REDIS_PORT'])) {
+            $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT and enable phpredis to test concurrent Redis jobs.');
+        }
+
+        $this->env['QUEUE_CONNECTION'] = 'redis';
+        $this->env['PROPANE_TEST_REDIS_RUNNER'] = 'workerman';
+        $this->env['REDIS_PREFIX'] = basename($this->appPath).':';
+        $this->env['PROPANE_TEST_WORKERMAN_QUEUE_CONCURRENCY'] = '2';
+        $this->env['CACHE_STORE'] = 'array';
+    }
+
+    private function publishConcurrentQueueProbes(string ...$names): void
+    {
+        $publish = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            foreach (array_slice($argv, 1) as $name) {
+                $path = $app->storagePath($name);
+                $job = $name === 'ordinary'
+                    ? new Webong\Propane\Tests\Fixtures\QueueProbeJob($name, $path)
+                    : new Webong\Propane\Tests\Fixtures\ConcurrentQueueProbeJob($name, $path, $name === 'slow' ? 3 : 10, $name === 'slow');
+                $app['queue']->push($job);
+            }
+            PHP;
+        (new Process([PHP_BINARY, '-r', $publish, ...$names], $this->appPath, $this->env))->mustRun();
     }
 
     public function test_native_horizon_pages_track_workerman_database_jobs(): void

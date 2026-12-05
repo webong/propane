@@ -16,6 +16,8 @@ return [
         'redis' => [
             'driver' => 'redis',
             'runner' => env('PROPANE_TEST_REDIS_RUNNER'),
+            'event_loop' => env('PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'),
+            'concurrency' => env('PROPANE_TEST_WORKERMAN_QUEUE_CONCURRENCY'),
             'connection' => 'default',
             'queue' => 'default',
             'block_for' => 0,
@@ -23,6 +25,8 @@ return [
         'database' => [
             'driver' => 'database',
             'runner' => env('PROPANE_TEST_DATABASE_RUNNER'),
+            'event_loop' => env('PROPANE_TEST_WORKERMAN_QUEUE_EVENT_LOOP'),
+            'concurrency' => env('PROPANE_TEST_WORKERMAN_QUEUE_CONCURRENCY'),
             'table' => 'jobs',
             'queue' => 'default',
             'retry_after' => 90,
