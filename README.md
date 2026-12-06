@@ -134,7 +134,7 @@ Install `laravel/horizon` to use supervisor settings and management commands.
 composer require laravel/horizon:^5.0
 ```
 
-Point a Horizon supervisor at the Workerman connection in `config/queue.php`. Horizon reads the supervisor's `connection` and Propane reads the runner from that connection. Move any previous `HORIZON_RUNNER` setting to the queue connection's `runner` entry.
+Point a Horizon supervisor at the Workerman connection in `config/queue.php`. Horizon reads the supervisor's `connection` and Propane reads the runner from that connection.
 
 ```php
 'environments' => [
@@ -261,7 +261,7 @@ Propane generates a pipeline for the default queue and each queue selected by `q
 
 Redis queues use `driver => 'redis'` with Workerman or Laravel's native workers. RoadRunner's Redis plugin provides key-value storage. [RoadRunner Redis plugin](https://github.com/roadrunner-server/redis)
 
-Use the same `rpc` address for the producer apps and the consumer process. It defaults to `tcp://127.0.0.1:6002`. Optional runtime settings include `binary`, `logs`, and `endure`. Connections using the original `driver => 'roadrunner'` configuration can continue declaring explicit pipelines.
+Set `rpc` on the queue connection to the same address in the producer and consumer apps. It defaults to `tcp://127.0.0.1:6002`. The queue connection also accepts `binary`, `logs`, and `endure`.
 
 Implement `Webong\Propane\Queue\HasQueueOptions` to set RoadRunner publish options on an individual job.
 
@@ -278,7 +278,7 @@ To use the Octane lifecycle, install the bridge and set `RR_QUEUE_LIFECYCLE=octa
 composer require roadrunner-php/laravel-bridge:^6.8
 ```
 
-The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process. Existing `queue` lifecycle settings are accepted as an alias for `native`.
+The setting applies to both `queue:work` and `horizon` for the selected connection. You can run either lifecycle alongside an HTTP or gRPC process.
 
 #### Start a worker with `queue:work`
 

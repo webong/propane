@@ -48,7 +48,7 @@ final class RoadRunnerConnector implements ConnectorInterface
             throw new InvalidArgumentException('The RoadRunner connection requires a queue name and accepts an options array.');
         }
 
-        $rpc = RPC::create(RoadRunnerJobs::rpcAddress($config), new ProtobufCodec);
+        $rpc = RPC::create($connection->rpcAddress(), new ProtobufCodec);
 
         return new RoadRunnerQueue(new Jobs($rpc), $rpc, $queue, $options, $config['after_commit'] ?? false, $connection);
     }

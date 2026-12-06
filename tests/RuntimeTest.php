@@ -9,13 +9,17 @@ use Illuminate\Queue\Worker as LaravelWorker;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Revolt\EventLoop;
+use RoadRunner\Jobs\DTO\V1\PushRequest;
 use Spiral\Goridge\Exception\GoridgeException;
 use Spiral\Goridge\RPC\RPC;
+use Spiral\Goridge\RPC\RPCInterface;
 use Spiral\RoadRunner\Jobs\Exception\JobsException;
 use Spiral\RoadRunner\Jobs\Jobs;
 use Swoole\Thread;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
+use Webong\Propane\Queue\RoadRunnerConnection;
+use Webong\Propane\Queue\RoadRunnerQueue;
 
 final class RuntimeTest extends TestCase
 {
@@ -753,7 +757,6 @@ final class RuntimeTest extends TestCase
         return [
             'native' => ['native'],
             'octane' => ['octane'],
-            'legacy queue alias' => ['queue'],
         ];
     }
 
@@ -862,8 +865,14 @@ final class RuntimeTest extends TestCase
                 'notifications' => [
                     'driver' => 'redis', 'runner' => 'workerman', 'connection' => 'default', 'queue' => 'notifications',
                 ],
-                'orders' => ['driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'default', 'rpc' => $this->env['PROPANE_TEST_RR_JOBS_RPC']],
-                'billing' => ['driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'mail', 'rpc' => $billingRpc],
+                'orders' => [
+                    'driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'default',
+                    'rpc' => $this->env['PROPANE_TEST_RR_JOBS_RPC'], 'binary' => $this->env['PROPANE_TEST_RR_BINARY'],
+                ],
+                'billing' => [
+                    'driver' => 'memory', 'runner' => 'roadrunner', 'queue' => 'mail',
+                    'rpc' => $billingRpc, 'binary' => $this->env['PROPANE_TEST_RR_BINARY'],
+                ],
             ],
         ];
         $supervisors = [
@@ -1050,6 +1059,45 @@ final class RuntimeTest extends TestCase
         $this->assertStringContainsString('RoadRunner has no Redis Jobs driver.', $worker->getOutput());
     }
 
+    public static function kafkaPipelineDefinitions(): array
+    {
+        $selected = ['consumer_options' => ['topics' => ['alerts-live']]];
+
+        return [
+            'connection defaults' => [['config' => $selected]],
+            'named pipeline overrides connection defaults' => [[
+                'config' => ['consumer_options' => ['topics' => ['ignored']]],
+                'pipelines' => ['alerts' => ['config' => $selected]],
+            ]],
+        ];
+    }
+
+    #[DataProvider('kafkaPipelineDefinitions')]
+    public function test_kafka_dispatch_uses_the_topic_from_the_generated_pipeline(array $definition): void
+    {
+        $this->env['APP_ENV'] = 'production';
+        $definition += ['driver' => 'kafka', 'runner' => 'roadrunner', 'queue' => 'alerts', 'binary' => '/usr/bin/true'];
+        $config = ['default' => 'orders', 'connections' => ['orders' => $definition]];
+        file_put_contents($this->appPath.'/config/queue.php', '<?php return '.var_export($config, true).';');
+
+        $this->artisan('queue:work', 'orders')->mustRun();
+        $pipeline = $this->generatedConfig('jobs', 'orders')['jobs']['pipelines']['alerts'];
+        $this->assertSame(['alerts-live'], $pipeline['config']['consumer_options']['topics']);
+
+        $topics = [];
+        $rpc = $this->createMock(RPCInterface::class);
+        $rpc->method('withCodec')->willReturnSelf();
+        $rpc->expects($this->exactly(2))->method('call')->with('jobs.Push', $this->isInstanceOf(PushRequest::class))
+            ->willReturnCallback(static function (string $method, PushRequest $request) use (&$topics): void {
+                $topics[] = $request->getJob()->getOptions()->getTopic();
+            });
+        $queue = new RoadRunnerQueue(new Jobs($rpc), $rpc, 'alerts', [], false, new RoadRunnerConnection($definition));
+        $queue->pushRaw('{"displayName":"probe"}');
+        $queue->pushRaw('{"displayName":"probe"}', options: ['topic' => 'alerts-override']);
+
+        $this->assertSame(['alerts-live', 'alerts-override'], $topics);
+    }
+
     #[DataProvider('roadRunnerLifecycles')]
     public function test_queue_work_consumes_selected_roadrunner_jobs_with_laravel_retries(string $lifecycle): void
     {
@@ -1096,7 +1144,6 @@ final class RuntimeTest extends TestCase
     public function test_queue_work_stops_roadrunner_on_an_empty_queue(): void
     {
         $this->configureRoadRunnerBinary();
-        $this->env['PROPANE_TEST_RR_DRIVER'] = 'roadrunner';
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
         $worker = $this->artisan('queue:work', '--stop-when-empty', '--sleep=0');
 

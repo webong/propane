@@ -11,15 +11,14 @@ final class RoadRunnerConnection
 
     public static function manages(array $connection): bool
     {
-        return ($connection['runner'] ?? null) === 'roadrunner' || ($connection['driver'] ?? null) === 'roadrunner';
+        return ($connection['runner'] ?? null) === 'roadrunner';
     }
 
-    public function driver(): ?string
+    public function driver(): string
     {
         $driver = $this->connection['driver'] ?? null;
 
         return match ($driver) {
-            'roadrunner' => null,
             'rabbitmq' => 'amqp',
             'sqs', 'nsq', 'nats', 'kafka', 'boltdb', 'amqp', 'memory', 'beanstalk', 'google_pub_sub' => $driver,
             'redis' => throw new RuntimeException('RoadRunner has no Redis Jobs driver. Use a Laravel Redis queue with Workerman or Horizon.'),
@@ -27,10 +26,15 @@ final class RoadRunnerConnection
         };
     }
 
+    public function rpcAddress(): string
+    {
+        return $this->connection['rpc'] ?? 'tcp://127.0.0.1:6002';
+    }
+
     public function brokerSections(): array
     {
         $driver = $this->driver();
-        if ($driver === null || in_array($driver, ['memory', 'boltdb'], true)) {
+        if (in_array($driver, ['memory', 'boltdb'], true)) {
             return [];
         }
 
@@ -49,9 +53,50 @@ final class RoadRunnerConnection
         )];
     }
 
-    public function pipeline(string $queue, array $definition = []): array
+    public function jobsOptions(array $consume): array
     {
         $driver = $this->driver();
+        $declared = $this->declaredPipelines();
+        $defaultQueue = $this->connection['queue'] ?? 'default';
+        $pipelines = [];
+        foreach (array_unique([$defaultQueue, ...$consume, ...array_keys($declared)]) as $name) {
+            $pipeline = $this->resolvePipeline($name, $driver, $declared);
+            if ($pipeline['config'] === []) {
+                $pipeline['config'] = (object) [];
+            }
+            $pipelines[$name] = $pipeline;
+        }
+
+        return ['pipelines' => $pipelines];
+    }
+
+    public function kafkaTopic(string $queue): ?string
+    {
+        $pipeline = $this->resolvePipeline($queue, $this->driver(), $this->declaredPipelines());
+        if ($pipeline['driver'] !== 'kafka') {
+            return null;
+        }
+
+        return $pipeline['config']['consumer_options']['topics'][0] ?? $queue;
+    }
+
+    private function declaredPipelines(): array
+    {
+        $declared = $this->connection['pipelines'] ?? [];
+        if (! is_array($declared)) {
+            throw new RuntimeException('Declare RoadRunner pipelines as an array on the Laravel queue connection.');
+        }
+
+        return $declared;
+    }
+
+    private function resolvePipeline(string $queue, string $driver, array $declared): array
+    {
+        $definition = $declared[$queue] ?? [];
+        if (! is_array($definition)) {
+            throw new RuntimeException("RoadRunner Jobs pipeline $queue must be an array.");
+        }
+
         $pipelineDriver = $definition['driver'] ?? $driver;
         $pipelineDriver = $pipelineDriver === 'rabbitmq' ? 'amqp' : $pipelineDriver;
         $defaults = match ($pipelineDriver) {
@@ -73,20 +118,5 @@ final class RoadRunnerConnection
                 $definition['config'] ?? [],
             ),
         ] + $definition;
-    }
-
-    public function kafkaTopic(string $queue): ?string
-    {
-        if ($this->driver() === null) {
-            return null;
-        }
-
-        $definition = $this->connection['pipelines'][$queue] ?? $this->connection['jobs']['pipelines'][$queue] ?? [];
-        $pipeline = $this->pipeline($queue, $definition);
-        if ($pipeline['driver'] !== 'kafka') {
-            return null;
-        }
-
-        return $pipeline['config']['consumer_options']['topics'][0] ?? $queue;
     }
 }

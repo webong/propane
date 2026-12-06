@@ -5,8 +5,10 @@ return [
     'connections' => [
         'roadrunner' => [
             'driver' => env('PROPANE_TEST_RR_DRIVER', 'memory'),
-            'runner' => env('PROPANE_TEST_RR_DRIVER') === 'roadrunner' ? null : 'roadrunner',
+            'runner' => 'roadrunner',
             'queue' => 'default',
+            'binary' => env('PROPANE_TEST_RR_BINARY'),
+            'endure' => ['grace_period' => '4s'],
             'lifecycle' => env('PROPANE_TEST_RR_LIFECYCLE'),
             'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),
             'pipelines' => [

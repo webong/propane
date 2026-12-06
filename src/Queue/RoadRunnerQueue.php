@@ -14,7 +14,6 @@ use Spiral\RoadRunner\Jobs\Jobs;
 use Spiral\RoadRunner\Jobs\KafkaOptions;
 use Spiral\RoadRunner\Jobs\Options;
 use Spiral\RoadRunner\Jobs\Queue\Driver;
-use Spiral\RoadRunnerLaravel\Queue\Contract\HasQueueOptions as BridgeQueueOptions;
 
 final class RoadRunnerQueue extends Queue implements QueueContract
 {
@@ -24,7 +23,7 @@ final class RoadRunnerQueue extends Queue implements QueueContract
         private readonly string $defaultQueue,
         private readonly array $defaultOptions,
         bool $afterCommit,
-        private readonly ?RoadRunnerConnection $connection = null,
+        private readonly RoadRunnerConnection $connection,
     ) {
         $this->dispatchAfterCommit = $afterCommit;
     }
@@ -123,7 +122,7 @@ final class RoadRunnerQueue extends Queue implements QueueContract
 
     private function publishOptions(string $queue, array $overrides): Options
     {
-        $topic = $this->connection?->kafkaTopic($queue);
+        $topic = $this->connection->kafkaTopic($queue);
         $defaults = $topic === null ? [] : ['driver' => Driver::Kafka, 'topic' => $topic];
         $settings = array_replace($defaults, $this->defaultOptions, $overrides);
         $delay = $settings['delay'] ?? Options::DEFAULT_DELAY;
@@ -152,7 +151,7 @@ final class RoadRunnerQueue extends Queue implements QueueContract
             $job = $this->container->make($job);
         }
 
-        if ($job instanceof HasQueueOptions || $job instanceof BridgeQueueOptions) {
+        if ($job instanceof HasQueueOptions) {
             $options = $job->queueOptions();
 
             return $options instanceof Options ? $options->toArray() : [];
