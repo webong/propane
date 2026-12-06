@@ -44,6 +44,8 @@ The FrankenPHP generated cases ran two Laravel workers, one classic PHP thread, 
 
 Each split uses four total Laravel worker slots. The 3+1 and 2+2 labels give the default and reports pool sizes, respectively. The reports pool has a fixed thread limit. Stock Octane's 3+1 control receives the same generated Caddyfile through `--caddyfile` with the Propane service provider disabled. The recorded configuration digest matches the Propane 3+1 case.
 
+The client timeout was four seconds. Both p95 columns use successful responses only. The error columns count unsuccessful attempts across the scored trials.
+
 | Setup | Fast p95 | Fast req/s | Reports req/s | Reports p95 | Errors fast / reports |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Stock Octane · FrankenPHP | 320.6 ms | 124.8 | 36.7 | 356.9 ms | 0 / 0 |
@@ -73,15 +75,17 @@ A supplemental rerun classified errors in two additional trials each for Workerm
 
 ## Load generators
 
-Build the two load generators with Go 1.25 or newer. The downstream service should return `ok` after 10 ms for the I/O route and after 100 ms for the reports route. Each Laravel route should then return the same JSON body with `ok` set to `true` and `data` set to a string of 512 `x` characters.
+From this benchmark directory, build the two load generators with Go 1.25 or newer. The downstream service should return `ok` after 10 ms for the I/O route and after 100 ms for the reports route. Each Laravel route should then return the same JSON body with `ok` set to `true` and `data` set to a string of 512 `x` characters.
 
 ```sh
-go build -o /tmp/propane-http-load load/http.go
-go build -o /tmp/propane-mixed-load load/mixed.go
+go build -o /tmp/propane-http-load ./load/http
+go build -o /tmp/propane-mixed-load ./load/mixed
 /tmp/propane-http-load -url http://127.0.0.1:8080/bench -concurrency 32 -duration 3s
 /tmp/propane-mixed-load -seconds 6 -fast-rps 125 -slow-clients 12
 ```
 
-The mixed program uses `/bench` and `/reports/slow`. It starts its own two-second warm-up. For the single-route program, run a separate one-second warm-up before each scored trial. [HTTP load source](load/http.go) · [Mixed load source](load/mixed.go)
+The mixed program uses `/bench` and `/reports/slow`. It starts its own two-second warm-up. For the single-route program, run a separate one-second warm-up before each scored trial. Both programs share response validation and percentile calculations. [HTTP load source](load/http/main.go) · [Mixed load source](load/mixed/main.go)
+
+The load generators and CSVs report successful responses as `successful`. Compute total scored attempts as `successful + errors`. The archived trial files record their successful-response count in `requests`.
 
 [Scored individual trials and configuration digests](trials.jsonl)
