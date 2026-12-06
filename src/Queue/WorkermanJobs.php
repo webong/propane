@@ -4,11 +4,8 @@ namespace Webong\Propane\Queue;
 
 use Closure;
 use Illuminate\Filesystem\Filesystem;
-use InvalidArgumentException;
 use RuntimeException;
-use Swoole\Thread;
 use Webong\Propane\Process\ForegroundProcess;
-use Webong\Propane\Workerman\EventLoop;
 use Workerman\Worker;
 
 final class WorkermanJobs implements QueueRunner
@@ -67,22 +64,6 @@ final class WorkermanJobs implements QueueRunner
         $connection = $options['connection'];
         $definition = config('queue.connections', [])[$connection];
         $queues = $options['--queue'] ?? ($definition['queue'] ?? 'default');
-        $configuredConcurrency = $definition['concurrency'] ?? 1;
-        $concurrency = filter_var($configuredConcurrency, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($concurrency === false || is_bool($configuredConcurrency)) {
-            throw new InvalidArgumentException("Set queue.connections.$connection.concurrency to a positive integer.");
-        }
-
-        $concurrency = empty($options['--once']) ? $concurrency : 1;
-        $eventLoopName = $definition['event_loop'] ?? 'select';
-        if ($concurrency > 1 && (! class_exists(Thread::class, false) || version_compare(phpversion('swoole'), '6.2.0', '<'))) {
-            throw new RuntimeException('Concurrent Workerman queues require PHP with Zend Thread Safety and Swoole 6.2 or newer with thread support.');
-        }
-        if ($concurrency > 1 && $eventLoopName === 'swow') {
-            throw new InvalidArgumentException("The Swow event loop cannot run Swoole threads. Check queue.connections.$connection.event_loop.");
-        }
-
-        $eventLoop = EventLoop::resolve($eventLoopName, "queue.connections.$connection.event_loop");
         $pauseFile = $this->directory.'/workerman-jobs-'.bin2hex(random_bytes(8)).'.paused';
         $pool = [
             'name' => $this->supervisor ?? $options['--name'],
@@ -90,18 +71,7 @@ final class WorkermanJobs implements QueueRunner
             'queues' => $queues,
             'workers' => $workers,
         ];
-        $supervisor = ['name' => $pool['name'], 'workers' => $workers, 'concurrency' => $concurrency, 'options' => $options];
-        $command = [
-            PHP_BINARY,
-            dirname(__DIR__, 2).'/bin/workerman-queue.php',
-            'start',
-            base_path(),
-            $this->directory.'/workerman-jobs.pid',
-            $pauseFile,
-            json_encode([$supervisor], JSON_THROW_ON_ERROR),
-            $this->standalone ? '1' : '0',
-            ...($eventLoop === null ? [] : [$eventLoop]),
-        ];
+        $command = WorkermanQueueLaunch::command($options, $pool, $this->directory, $pauseFile, $this->standalone);
 
         try {
             return $this->process->run(
