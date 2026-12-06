@@ -19,12 +19,10 @@ final class DashboardMasters extends MasterSupervisorController
         $rows = parent::index($masters, $supervisors);
 
         foreach ($rows as $master) {
-            $groups = HorizonSupervisors::roadRunnerGroups($master->environment ?? app()->environment());
-            $grouped = collect($groups)
-                ->flatMap(fn ($group) => array_slice(array_keys($group), 1))
-                ->map(fn ($name) => $master->name.':'.$name);
+            $plan = new HorizonSupervisors($master->name, $master->environment ?? app()->environment());
+            $followers = $plan->groupedFollowers();
             $master->supervisors = $master->supervisors
-                ->reject(fn ($supervisor) => $grouped->containsStrict($supervisor->name))
+                ->reject(static fn ($supervisor) => in_array($supervisor->name, $followers, true))
                 ->values();
         }
 

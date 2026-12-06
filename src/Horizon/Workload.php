@@ -22,7 +22,7 @@ final class Workload implements WorkloadRepository
     {
         $rows = $this->native->get();
         $pools = collect($this->status->runners())->pluck('supervisors')->collapse()->groupBy('connection');
-        $supervisors = collect(HorizonSupervisors::forEnvironment(app()->environment()));
+        $supervisors = HorizonSupervisors::forEnvironment(app()->environment());
 
         foreach (config('queue.connections', []) as $connection => $definition) {
             $driver = $definition['driver'] ?? null;

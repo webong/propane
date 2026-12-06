@@ -878,12 +878,13 @@ final class RuntimeTest extends TestCase
         $supervisors = [
             'native' => ['connection' => 'redis', 'queue' => ['mail']],
             'notifications' => ['connection' => 'notifications', 'queue' => ['notifications']],
-            'orders' => ['connection' => 'orders', 'queue' => ['default']],
-            'orders-mail' => ['connection' => 'orders', 'queue' => ['mail']],
+            'orders-disabled' => ['connection' => 'orders', 'queue' => ['disabled'], 'max_processes' => 0],
+            'orders' => ['connection' => 'orders', 'queue' => ['default'], 'max_processes' => 2],
+            'orders-mail' => ['connection' => 'orders', 'queue' => ['mail'], 'maxProcesses' => 1],
             'billing' => ['connection' => 'billing', 'queue' => ['mail']],
         ];
         file_put_contents($this->appPath.'/config/queue.php', '<?php return '.var_export($connections, true).';');
-        $horizon = ['defaults' => [], 'environments' => ['testing' => $supervisors]];
+        $horizon = ['defaults' => ['orders' => ['max_processes' => 4]], 'environments' => ['test*' => $supervisors]];
         file_put_contents($this->appPath.'/config/horizon.php', '<?php return '.var_export($horizon, true).';');
         $this->artisan('config:cache')->mustRun();
 
@@ -897,9 +898,11 @@ final class RuntimeTest extends TestCase
             $this->await($http, fn () => $this->request($port, 'ready'));
             $names = ['redis', 'notifications', 'orders', 'billing'];
             $running = $this->awaitHorizonSupervisors($master, $port, $names, 'running');
-            $this->assertSame(2, array_sum($running['orders']['processes']));
-            $this->assertCount(1, $this->horizonJson($port, 'masters'));
-            $this->assertSame(5, $this->horizonJson($port, 'stats')['processes']);
+            $this->assertSame(3, array_sum($running['orders']['processes']));
+            $masters = $this->horizonJson($port, 'masters');
+            $this->assertCount(1, $masters);
+            $this->assertCount(4, array_values($masters)[0]['supervisors']);
+            $this->assertSame(6, $this->horizonJson($port, 'stats')['processes']);
             $this->assertSame(['default', 'mail'], $this->generatedConfig('jobs', 'orders')['jobs']['consume']);
             $this->assertSame($billingRpc, $this->generatedConfig('jobs', 'billing')['rpc']['listen']);
 
