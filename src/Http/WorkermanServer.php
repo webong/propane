@@ -10,7 +10,7 @@ use Webong\Propane\Process\ForegroundProcess;
 use Webong\Propane\Workerman\EventLoop;
 use Workerman\Worker;
 
-final class WorkermanServer
+final class WorkermanServer implements ManagedOctaneServer
 {
     private readonly ForegroundProcess $process;
 
@@ -19,15 +19,17 @@ final class WorkermanServer
         $this->process = new ForegroundProcess(storage_path('framework/propane/workerman.json'));
     }
 
-    public function start(string $host, string $port, string $workers, string $maxRequests, Closure $output): int
+    public function start(OctaneStartOptions $options, Closure $output): int
     {
+        $options->rejectUnsupported('rpc-host', 'rpc-port', 'log-level');
         if (! class_exists(Worker::class)) {
             throw new RuntimeException('Install workerman/workerman to serve HTTP with Workerman and Octane.');
         }
 
-        $port = filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
-        $workers = $workers === 'auto' ? $this->cpuCount() : filter_var($workers, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        $maxRequests = filter_var($maxRequests, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $host = $options->host;
+        $port = filter_var($options->port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
+        $workers = $options->workers === 'auto' ? $this->cpuCount() : filter_var($options->workers, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $maxRequests = filter_var($options->maxRequests, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 
         if ($port === false || $workers === false || $maxRequests === false || ! filter_var(trim($host, '[]'), FILTER_VALIDATE_IP)) {
             throw new InvalidArgumentException('Workerman requires an IP address, a valid port, and positive worker and max-request counts.');

@@ -9,7 +9,7 @@ use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Http\PSR7Worker;
 use Webong\Propane\RoadRunner\RoadRunnerProcess;
 
-final class RoadRunnerServer
+final class RoadRunnerServer implements ManagedOctaneServer
 {
     private readonly RoadRunnerProcess $process;
 
@@ -18,8 +18,9 @@ final class RoadRunnerServer
         $this->process = new RoadRunnerProcess('http');
     }
 
-    public function start(string $host, string $port, string $workers, string $maxRequests, Closure $output, ?string $rpcHost = null, ?string $rpcPort = null, ?string $logLevel = null): int
+    public function start(OctaneStartOptions $start, Closure $output): int
     {
+        $start->rejectUnsupported();
         $options = config('octane.roadrunner.http') ?? [];
         if (! is_array($options)) {
             throw new InvalidArgumentException('Define octane.roadrunner.http as an array in config/octane.php.');
@@ -27,16 +28,18 @@ final class RoadRunnerServer
 
         $middleware = config('octane.roadrunner.http_middleware', 'static');
         $options += ['middleware' => explode(',', $middleware), 'pool' => []];
-        $options['address'] = $this->address($host, $port);
+        $options['address'] = $this->address($start->host, $start->port);
         if (in_array('static', $options['middleware'], true)) {
             $options['static'] = ($options['static'] ?? []) + ['dir' => public_path(), 'forbid' => ['.php', '.htaccess']];
         }
-        $options['pool']['num_workers'] = $workers === 'auto' ? 0 : $this->count($workers, 'workers');
-        $options['pool']['max_jobs'] = $this->count($maxRequests, 'max-requests');
+        $options['pool']['num_workers'] = $start->workers === 'auto' ? 0 : $this->count($start->workers, 'workers');
+        $options['pool']['max_jobs'] = $this->count($start->maxRequests, 'max-requests');
         $options['pool']['supervisor']['exec_ttl'] = config('octane.max_execution_time', 30).'s';
 
         $rpc = $options['rpc'] ?? 'tcp://127.0.0.1:6001';
         unset($options['rpc']);
+        $rpcHost = $start->option('rpc-host');
+        $rpcPort = $start->option('rpc-port');
         if ($rpcHost !== null || $rpcPort !== null) {
             $address = parse_url($rpc);
             $rpc = 'tcp://'.$this->address($rpcHost ?? $address['host'] ?? '127.0.0.1', $rpcPort ?? (string) ($address['port'] ?? 6001));
@@ -48,7 +51,7 @@ final class RoadRunnerServer
             throw new RuntimeException('Install roadrunner/http to serve HTTP with RoadRunner and Octane.');
         }
 
-        return $this->process->start($options, $rpc, app()->environment(), $output, $runtime, $logLevel);
+        return $this->process->start($options, $rpc, app()->environment(), $output, $runtime, $start->option('log-level'));
     }
 
     public function running(): bool

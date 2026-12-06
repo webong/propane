@@ -15,7 +15,7 @@ final class StatusServer extends StatusCommand
         if ($server === null) {
             $result = parent::handle();
             if ((int) $result === self::SUCCESS
-                && ($this->option('server') ?: config('octane.server')) === 'frankenphp'
+                && $this->selectedServer() === 'frankenphp'
                 && config('octane.frankenphp.metrics') === true) {
                 $workers = app(FrankenPhpMetrics::class)->workers();
                 if ($workers === []) {

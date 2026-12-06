@@ -40,6 +40,7 @@ final class RuntimeTest extends TestCase
         $files->copyDirectory(__DIR__.'/Fixtures/app', $this->appPath);
         $files->ensureDirectoryExists($this->appPath.'/bootstrap/cache');
         $files->ensureDirectoryExists($this->appPath.'/storage/framework/views');
+        $files->ensureDirectoryExists($this->appPath.'/storage/logs');
         $files->ensureDirectoryExists($this->appPath.'/public');
         symlink(dirname(__DIR__).'/vendor', $this->appPath.'/vendor');
 
@@ -608,6 +609,15 @@ final class RuntimeTest extends TestCase
         $this->assertFileDoesNotExist($this->appPath.'/storage/framework/propane/frankenphp/Caddyfile');
     }
 
+    public function test_workerman_rejects_roadrunner_start_options(): void
+    {
+        $server = $this->artisan('octane:start', '--server=workerman', '--rpc-port='.$this->freePort());
+
+        $this->assertSame(1, $server->run());
+        $this->assertStringContainsString('The --rpc-port option is unavailable', $server->getOutput());
+        $this->assertFileDoesNotExist($this->appPath.'/storage/framework/propane/workerman.json');
+    }
+
     public function test_frankenphp_runs_generated_pools_through_octane_commands(): void
     {
         $this->configureFrankenPhpBinary();
@@ -701,7 +711,6 @@ final class RuntimeTest extends TestCase
         file_put_contents($this->appPath.'/composer.json', json_encode([
             'extra' => ['laravel' => ['dont-discover' => ['roadrunner-php/laravel-bridge']]],
         ], JSON_THROW_ON_ERROR));
-        (new Filesystem)->ensureDirectoryExists($this->appPath.'/storage/logs');
     }
 
     public function test_roadrunner_serves_http_with_yaml_generated_from_octane_config(): void
@@ -710,7 +719,8 @@ final class RuntimeTest extends TestCase
         $port = $this->freePort();
         $this->env['PROPANE_TEST_HTTP_PORT'] = (string) $port;
         $this->env['PROPANE_TEST_RR_HTTP_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
-        $master = $this->artisan('octane:start', '--server=roadrunner', '--workers=1');
+        $rpcPort = $this->freePort();
+        $master = $this->artisan('octane:start', '--server=roadrunner', '--workers=1', '--rpc-port='.$rpcPort);
         $master->start();
 
         try {
@@ -723,7 +733,7 @@ final class RuntimeTest extends TestCase
             $this->assertSame('15s', $yaml['http']['pool']['supervisor']['exec_ttl']);
             $this->assertSame('5s', $yaml['http']['pool']['allocate_timeout']);
             $this->assertSame([], $yaml['http']['middleware']);
-            $this->assertSame($this->env['PROPANE_TEST_RR_HTTP_RPC'], $yaml['rpc']['listen']);
+            $this->assertSame('tcp://127.0.0.1:'.$rpcPort, $yaml['rpc']['listen']);
             $this->assertArrayNotHasKey('jobs', $yaml);
 
             $duplicate = $this->artisan('octane:start', '--server=roadrunner', '--port='.$this->freePort());
@@ -748,6 +758,33 @@ final class RuntimeTest extends TestCase
             if ($master->isRunning()) {
                 $this->artisan('octane:stop', '--server=roadrunner')->run();
                 $master->stop(5);
+            }
+        }
+    }
+
+    public function test_roadrunner_uses_octane_for_an_explicit_configuration(): void
+    {
+        $this->configureRoadRunnerBinary();
+        symlink($this->env['PROPANE_TEST_RR_BINARY'], $this->appPath.'/rr');
+        $port = $this->freePort();
+        $config = $this->appPath.'/custom.yaml';
+        file_put_contents($config, "version: '3'\nhttp:\n  address: 127.0.0.1:$port\n");
+        $server = $this->artisan(
+            'octane:start', '--server=roadrunner', '--port='.$port, '--workers=1',
+            '--rpc-port='.$this->freePort(), '--rr-config='.$config,
+        );
+        $server->start();
+
+        try {
+            $this->assertSame('native', $this->await($server, fn () => $this->request($port, 'native'))['value']);
+            $this->assertFileDoesNotExist($this->roadRunnerConfigPath('http'));
+            $this->artisan('octane:status', '--server=roadrunner')->mustRun();
+            $this->artisan('octane:stop', '--server=roadrunner')->mustRun();
+            $this->assertSame(0, $server->wait(), $server->getOutput().$server->getErrorOutput());
+        } finally {
+            if ($server->isRunning()) {
+                $this->artisan('octane:stop', '--server=roadrunner')->run();
+                $server->stop(5);
             }
         }
     }

@@ -4,16 +4,20 @@ namespace Webong\Propane\Console;
 
 use Laravel\Octane\RoadRunner\ServerProcessInspector;
 use Laravel\Octane\RoadRunner\ServerStateFile;
+use Webong\Propane\Http\ManagedOctaneServer;
 use Webong\Propane\Http\RoadRunnerServer;
 use Webong\Propane\Http\WorkermanServer;
 
 trait SelectsServer
 {
-    private function managedServer(): RoadRunnerServer | WorkermanServer | null
+    private function selectedServer(): string
     {
-        $server = (isset($this->input) ? $this->option('server') : null) ?: config('octane.server');
+        return (isset($this->input) ? $this->option('server') : null) ?: (string) config('octane.server');
+    }
 
-        return match ($server) {
+    private function managedServer(): ?ManagedOctaneServer
+    {
+        return match ($this->selectedServer()) {
             'workerman' => app(WorkermanServer::class),
             'roadrunner' => $this->managedRoadRunner(),
             default => null,

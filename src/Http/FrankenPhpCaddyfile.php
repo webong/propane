@@ -11,6 +11,13 @@ final class FrankenPhpCaddyfile
 {
     public function __construct(private readonly Filesystem $files) {}
 
+    public function forStart(?string $explicitPath): ?string
+    {
+        $settings = config('octane.frankenphp') ?? [];
+
+        return $settings === [] || $explicitPath ? null : $this->write($settings);
+    }
+
     public function write(mixed $settings): string
     {
         if (! is_array($settings)) {
