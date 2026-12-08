@@ -1,5 +1,7 @@
 <?php
 
+use Webong\Propane\Tests\Fixtures\WorkerTimer;
+
 return [
     'server' => env('OCTANE_SERVER', 'workerman'),
     'host' => '127.0.0.1',
@@ -11,7 +13,7 @@ return [
     'workerman' => [
         'event_loop' => env('PROPANE_TEST_WORKERMAN_EVENT_LOOP'),
         'timers' => env('PROPANE_TEST_WORKERMAN_TIMERS') ? [
-            \Webong\Propane\Tests\Fixtures\WorkerTimer::class => 0.025,
+            WorkerTimer::class => 0.025,
         ] : [],
     ],
 

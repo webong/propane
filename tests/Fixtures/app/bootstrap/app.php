@@ -46,6 +46,17 @@ $app = Application::configure(basePath: dirname(__DIR__))
             ];
         });
 
+        Route::post('/retain-exception', static function (): array {
+            // Simulates an exception kept after the request, such as one held by an error reporter.
+            try {
+                throw new RuntimeException('Retained by the test.');
+            } catch (RuntimeException $exception) {
+                $GLOBALS['propane_test_retained_exception'] = $exception;
+            }
+
+            return ['retained' => true];
+        });
+
         Route::post('/tasks/{operation}', static function (Request $request, string $operation): array {
             if ($operation === 'dispatch') {
                 Octane::tasks()->dispatch([static fn () => touch(storage_path('dispatched-task'))]);
@@ -141,8 +152,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         });
     }, commands: dirname(__DIR__).'/routes/console.php')->withMiddleware()->withExceptions()->create();
 
-$app->scoped('propane.test.queue-scope', static fn () => new \stdClass);
-$app->alias('propane.test.queue-scope', \stdClass::class);
+$app->scoped('propane.test.queue-scope', static fn () => new stdClass);
+$app->alias('propane.test.queue-scope', stdClass::class);
 
 $app->booted(static function () use ($app): void {
     if ($app->providerIsLoaded(HorizonServiceProvider::class)) {

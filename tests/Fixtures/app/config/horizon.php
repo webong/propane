@@ -19,11 +19,11 @@ return [
                     'workerman',
                     [
                         env('PROPANE_TEST_REDIS_RUNNER'),
-                        env('PROPANE_TEST_DATABASE_RUNNER')
+                        env('PROPANE_TEST_DATABASE_RUNNER'),
                     ],
                     true
                 )
-                    ? 1 : 2
+                    ? 1 : 2,
             ],
         ],
     ],

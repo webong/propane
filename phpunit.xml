@@ -1,8 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <phpunit bootstrap="vendor/autoload.php" colors="true" cacheDirectory=".phpunit.cache">
     <testsuites>
-        <testsuite name="Propane">
-            <directory>tests</directory>
+        <testsuite name="Workerman">
+            <file>tests/WorkermanHttpTest.php</file>
+            <file>tests/WorkermanQueueTest.php</file>
+        </testsuite>
+        <testsuite name="RoadRunner">
+            <file>tests/RoadRunnerHttpTest.php</file>
+            <file>tests/RoadRunnerQueueTest.php</file>
+        </testsuite>
+        <testsuite name="FrankenPHP">
+            <file>tests/FrankenPhpTest.php</file>
+        </testsuite>
+        <testsuite name="Laravel">
+            <file>tests/HorizonTest.php</file>
+            <file>tests/SchedulingTest.php</file>
+            <file>tests/ServiceProviderTest.php</file>
         </testsuite>
     </testsuites>
 </phpunit>
