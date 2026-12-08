@@ -20,6 +20,7 @@ use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerQueue;
+use Workerman\RedisQueue\Client as WorkermanRedisClient;
 
 final class RuntimeTest extends TestCase
 {
@@ -1425,6 +1426,64 @@ final class RuntimeTest extends TestCase
             'driver' => $driver,
             'config' => $pipeline + ['priority' => 7],
         ], $yaml['jobs']['pipelines']['alerts']);
+    }
+
+    public function test_workerman_redis_wakes_laravel_workers_without_changing_dispatch(): void
+    {
+        if (! isset($this->env['REDIS_PORT'])) {
+            $this->markTestSkipped('Set PROPANE_TEST_REDIS_PORT and enable phpredis to test Workerman Redis notifications.');
+        }
+
+        $this->env['PROPANE_TEST_REDIS_RUNNER'] = 'workerman';
+        $this->env['REDIS_PREFIX'] = basename($this->appPath).':';
+        $this->env['REDIS_DB'] = '2';
+        $this->env['CACHE_STORE'] = 'array';
+        $redis = new \Redis;
+        $redis->connect('127.0.0.1', (int) $this->env['REDIS_PORT']);
+        $redis->select(2);
+        $key = $this->env['REDIS_PREFIX'].WorkermanRedisClient::QUEUE_WAITING.'propane:queues:mail';
+        $this->artisan('config:cache')->mustRun();
+
+        $publish = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            $app['queue']->connection('redis')->push(
+                new Webong\Propane\Tests\Fixtures\QueueProbeJob($argv[1], storage_path($argv[1])),
+                queue: 'mail',
+            );
+            PHP;
+        (new Process([PHP_BINARY, '-r', $publish, 'retry'], $this->appPath, $this->env))->mustRun();
+        $notification = json_decode($redis->lIndex($key, 0), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('propane:queues:mail', $notification['queue']);
+        $this->assertNull($notification['data']);
+        $redis->del($key);
+
+        $worker = $this->artisan('queue:work', 'redis', '--queue=default,mail', '--sleep=8', '--tries=2', '--max-jobs=3');
+        $worker->start();
+
+        try {
+            $retry = $this->readQueueProbe($worker, 'retry');
+            $this->assertSame(2, $retry['attempts']);
+            $this->assertSame('redis', $retry['connection']);
+            $this->await($worker, fn () => array_filter(
+                $redis->client('list'),
+                static fn ($client) => (int) $client['db'] === 2 && $client['cmd'] === 'brpop',
+            ));
+
+            $published = hrtime(true);
+            (new Process([PHP_BINARY, '-r', $publish, 'ordinary'], $this->appPath, $this->env))->mustRun();
+            $job = $this->readQueueProbe($worker, 'ordinary');
+            $this->assertLessThan(5, (hrtime(true) - $published) / 1e9);
+            $this->assertSame('mail', $job['queue']);
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+        } finally {
+            if ($worker->isRunning()) {
+                $worker->stop(5, SIGTERM);
+            }
+
+            $redis->del($key, $this->env['REDIS_PREFIX'].'queues:mail:notify');
+        }
     }
 
     public function test_queue_work_explains_why_redis_needs_a_laravel_worker(): void

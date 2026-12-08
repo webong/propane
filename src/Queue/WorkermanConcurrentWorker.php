@@ -12,15 +12,19 @@ use Swoole\Coroutine;
 use Swoole\Timer;
 use Throwable;
 
-final class WorkermanConcurrentWorker extends Worker
+final class WorkermanConcurrentWorker extends WorkermanQueueWorker
 {
     private ?Job $deadlineJob = null;
 
     private int $timeout = 0;
 
-    public function __construct(Worker $worker, private readonly Closure $stopping)
-    {
-        parent::__construct($worker->manager, $worker->events, $worker->exceptions, $worker->isDownForMaintenance, $worker->resetScope);
+    public function __construct(
+        Worker $worker,
+        private readonly Closure $stopping,
+        Closure $interrupted,
+        ?WorkermanRedisNotifications $notifications,
+    ) {
+        parent::__construct($worker, $interrupted, $notifications);
     }
 
     protected function supportsAsyncSignals()

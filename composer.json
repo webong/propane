@@ -17,6 +17,7 @@
         "roadrunner-php/laravel-bridge": "^6.8",
         "roadrunner/http": "^4.2",
         "roadrunner/jobs": "^4.9",
+        "workerman/redis-queue": "^1.2.2",
         "workerman/workerman": "^5.2"
     },
     "suggest": {
@@ -25,6 +26,7 @@
         "roadrunner-php/laravel-bridge": "Enables the Octane lifecycle for RoadRunner Jobs and the RoadRunner KV cache store.",
         "roadrunner/http": "Provides the PHP HTTP worker protocol for RoadRunner HTTP with Octane.",
         "roadrunner/jobs": "Enables publishing and consuming jobs on RoadRunner queue connections.",
+        "workerman/redis-queue": "Wakes idle Workerman Redis queue workers as Laravel jobs are dispatched.",
         "workerman/workerman": "Enables the Workerman HTTP and queue runners."
     },
     "autoload": {

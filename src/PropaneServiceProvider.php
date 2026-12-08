@@ -4,6 +4,7 @@ namespace Webong\Propane;
 
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Queue\Console\WorkCommand;
+use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
@@ -37,6 +38,7 @@ use Webong\Propane\Http\OctaneTaskDispatcher;
 use Webong\Propane\Http\OctaneTaskPool;
 use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerConnector;
+use Webong\Propane\Queue\WorkermanRedisNotifications;
 use Webong\Propane\Scheduling\DispatchScheduledCommand;
 
 final class PropaneServiceProvider extends ServiceProvider
@@ -89,6 +91,9 @@ final class PropaneServiceProvider extends ServiceProvider
         $connections = config('queue.connections', []);
         $roadRunnerConnections = array_filter($connections, RoadRunnerConnection::manages(...));
         $hasWorkermanConnection = in_array('workerman', array_column($connections, 'runner'), true);
+        if ($hasWorkermanConnection && WorkermanRedisNotifications::available()) {
+            $this->app['events']->listen(JobQueued::class, WorkermanRedisNotifications::queued(...));
+        }
         if ($roadRunnerConnections !== []) {
             $this->app->booted(fn () => RoadRunnerConnector::register($this->app->make(QueueManager::class), $roadRunnerConnections));
         }

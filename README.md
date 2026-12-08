@@ -168,6 +168,8 @@ Each command starts one foreground Workerman worker and exits when Laravel's wor
 
 The default `concurrency` is `1`. Each PHP worker runs one job at a time with Laravel's process-level timeouts. To run ordinary Laravel jobs in parallel, start multiple `queue:work` processes or set `maxProcesses` on a Horizon supervisor. Rebuild Laravel's config cache if you use it, then restart the worker or Horizon to apply changes.
 
+For a Workerman queue connection backed by standalone Redis, installing `workerman/redis-queue` lets new jobs wake idle workers. Propane enables this automatically and uses the existing Redis configuration. Dispatch jobs and start `queue:work` or Horizon as usual. Laravel still handles job storage, retries, timeouts, and recovery. [Workerman Redis Queue](https://manual.workerman.net/doc/en/components/workerman-redis-queue.html)
+
 #### Start a worker pool with `horizon`
 
 Install `laravel/horizon` to use supervisor settings and management commands.
