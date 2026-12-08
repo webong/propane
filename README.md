@@ -1,6 +1,12 @@
 # Propane
 
-Propane runs Laravel net procedures and job queues on Workerman or RoadRunner. It also configures FrankenPHP for HTTP procedures. Use Octane for HTTP, Laravel’s `queue:work` for jobs, and Horizon for queue supervision.
+Propane extends Laravel Octane with more ways to serve HTTP requests and run concurrent tasks. Use the same Octane commands, including `octane:start` and `octane:reload`.
+
+- **FrankenPHP** lets you reserve workers for specific routes and see pool metrics in `octane:status`.
+- **RoadRunner** gets HTTP configuration generated from `config/octane.php` and dedicated workers for `Octane::concurrently()`.
+- **Workerman** adds an Octane HTTP server with configurable event loops such as Swoole, Swow, and Fiber, plus support for `Octane::concurrently()` and worker timers.
+
+Run background jobs on RoadRunner or Workerman with Laravel’s `queue:work` and supervise those workers with Horizon. Workerman queue workers also support configurable event loops.
 
 ## Install
 
