@@ -66,7 +66,7 @@ final class RunnerSupervisor extends Supervisor
                         if ($this->working !== $appliedWorking) {
                             try {
                                 $this->runner->setPaused(! $this->working);
-                            } catch (GoridgeException | JobsException | RuntimeException) {
+                            } catch (GoridgeException|JobsException|RuntimeException) {
                                 // The child may still be opening its control endpoint.
                                 return;
                             }

@@ -57,7 +57,7 @@ final class WorkQueue extends WorkCommand
             );
 
             return $exit === self::SUCCESS ? $session->exitCode() ?? $exit : $exit;
-        } catch (JobsException | RuntimeException $exception) {
+        } catch (JobsException|RuntimeException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;
@@ -84,7 +84,7 @@ final class WorkQueue extends WorkCommand
                 $output = $type === Process::ERR ? $this->output->getErrorStyle() : $this->output;
                 $output->write($line, false, OutputInterface::OUTPUT_RAW);
             });
-        } catch (InvalidArgumentException | RuntimeException $exception) {
+        } catch (InvalidArgumentException|RuntimeException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;

@@ -22,8 +22,8 @@ final class WorkermanClient implements Client
 
     public function marshalRequest(RequestContext $context): array
     {
-        $request = $context->request;
-        $connection = $context->connection;
+        $request = $context['request'];
+        $connection = $context['connection'];
         $server = [
             'REQUEST_METHOD' => $request->method(),
             'REQUEST_URI' => $request->uri(),
@@ -72,12 +72,12 @@ final class WorkermanClient implements Client
 
     private function send(RequestContext $context, Response $response, string $echoed = ''): void
     {
-        $head = $context->request->method() === 'HEAD';
+        $head = $context['request']->method() === 'HEAD';
         $hasBody = ! $head && ! $response->isEmpty() && ! $response->isInformational();
         $body = $hasBody ? $echoed.$this->body($response) : '';
-        $version = $context->request->protocolVersion() === '1.0' ? '1.0' : '1.1';
-        $connection = strtolower((string) $context->request->header('connection', ''));
-        $close = $context->recycle || str_contains($connection, 'close')
+        $version = $context['request']->protocolVersion() === '1.0' ? '1.0' : '1.1';
+        $connection = strtolower((string) $context['request']->header('connection', ''));
+        $close = $context['recycle'] || str_contains($connection, 'close')
             || ($version === '1.0' && $connection !== 'keep-alive')
             || $response->headers->contains('Connection', 'close');
 
@@ -101,9 +101,9 @@ final class WorkermanClient implements Client
         }
 
         if ($close) {
-            $context->connection->close($headers."\r\n".$body, true);
+            $context['connection']->close($headers."\r\n".$body, true);
         } else {
-            $context->connection->send($headers."\r\n".$body, true);
+            $context['connection']->send($headers."\r\n".$body, true);
         }
     }
 

@@ -32,7 +32,7 @@ final class StartServer extends StartCommand
 
         try {
             return $this->server->start($options, fn ($type, $line) => $this->output->write($line));
-        } catch (InvalidArgumentException | RuntimeException $exception) {
+        } catch (InvalidArgumentException|RuntimeException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;
@@ -54,7 +54,7 @@ final class StartServer extends StartCommand
     {
         try {
             $path = app(FrankenPhpCaddyfile::class)->forStart($this->option('caddyfile'));
-        } catch (InvalidArgumentException | RuntimeException $exception) {
+        } catch (InvalidArgumentException|RuntimeException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;

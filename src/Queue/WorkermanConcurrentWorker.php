@@ -50,7 +50,7 @@ final class WorkermanConcurrentWorker extends WorkermanQueueWorker
         $this->timeout = max(0, $this->timeoutForJob($job, $options));
 
         try {
-            return parent::runJob($job, $connectionName, $options);
+            parent::runJob($job, $connectionName, $options);
         } finally {
             $this->deadlineJob = null;
             $this->timeout = 0;
@@ -90,6 +90,6 @@ final class WorkermanConcurrentWorker extends WorkermanQueueWorker
             $this->events->dispatch(new JobTimedOut($connectionName, $job, $this->timeout));
         }
 
-        return parent::handleJobException($connectionName, $job, $options, $e);
+        parent::handleJobException($connectionName, $job, $options, $e);
     }
 }

@@ -1,0 +1,51 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 5
+    paths:
+        - src
+    tmpDir: .phpstan.cache
+    ignoreErrors:
+        # Commands also run without Symfony input when Propane calls them from another command.
+        -
+            identifier: isset.property
+            path: src/Console/SelectsServer.php
+        # Signal handlers and supervisor commands change exitStatus between these checks.
+        -
+            identifier: identical.alwaysTrue
+            path: src/Horizon/RunnerSupervisor.php
+        -
+            identifier: notIdentical.alwaysFalse
+            path: src/Horizon/RunnerSupervisor.php
+        # Horizon types these constructor arguments only in PHPDoc and accepts any queue job or throwable.
+        -
+            identifier: argument.type
+            path: src/Horizon/TrackJobs.php
+        # JobPayload decodes arbitrary JSON, which can be a scalar despite its PHPDoc type.
+        -
+            identifier: function.alreadyNarrowedType
+            path: src/Horizon/TrackJobs.php
+        # Another process can create the directory between these filesystem checks.
+        -
+            identifier: booleanNot.alwaysTrue
+            path: src/Process/ForegroundProcess.php
+        # stopWhenEmptyFor and notifyJobOfSignal only exist in newer Laravel releases.
+        -
+            identifier: nullCoalesce.initializedProperty
+            path: src/Queue/RoadRunnerWorkSession.php
+        -
+            identifier: function.alreadyNarrowedType
+            path: src/Queue/RoadRunnerWorkWorker.php
+        # Swoole 6 accepts a second argument that the bundled stubs do not declare.
+        -
+            identifier: arguments.count
+            path: src/Queue/WorkermanConcurrentWorker.php
+        # Signal handlers change the stop state between loop iterations.
+        -
+            identifier: booleanOr.leftAlwaysFalse
+            path: src/Queue/WorkermanQueueLaunch.php
+        # Laravel's Redis connections accept a pipeline callback and forward other calls to the client.
+        -
+            identifier: arguments.count
+            path: src/Queue/WorkermanRedisNotifications.php

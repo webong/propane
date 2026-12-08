@@ -1,0 +1,168 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COMPOSER_NO_INTERACTION: '1'
+  RR_VERSION: 2025.1.15
+
+jobs:
+  static:
+    name: Pint and PHPStan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pcntl, posix, sockets
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-progress
+
+      - name: Check code style
+        run: vendor/bin/pint --test
+
+      - name: Analyse code
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+  tests:
+    name: PHP ${{ matrix.php }} · Laravel ${{ matrix.laravel }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4', '8.5']
+        laravel: ['12', '13']
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      PROPANE_TEST_REDIS_PORT: '6379'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pcntl, posix, sockets, redis, event, ev
+          ini-values: opcache.enable_cli=0
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:^${{ matrix.laravel }}.0" --no-update
+          composer update --prefer-dist --no-progress --with-all-dependencies
+
+      - name: Download RoadRunner
+        run: |
+          curl -fsSL "https://github.com/roadrunner-server/roadrunner/releases/download/v${RR_VERSION}/roadrunner-${RR_VERSION}-linux-amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" --strip-components=1 "roadrunner-${RR_VERSION}-linux-amd64/rr"
+          "$RUNNER_TEMP/rr" --version
+          echo "PROPANE_TEST_RR=$RUNNER_TEMP/rr" >> "$GITHUB_ENV"
+
+      - name: Run tests
+        run: vendor/bin/phpunit --display-skipped
+
+  event-loops:
+    name: Workerman on ${{ matrix.extension }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - extension: swoole
+            image: phpswoole/swoole:6.2.7-php8.4
+          # Swow 2 doesn't deliver Workerman's stop signals, so these tests use Swow 1.6.
+          - extension: swow
+            image: php:8.4-cli
+    container: ${{ matrix.image }}
+    services:
+      redis:
+        image: redis:7-alpine
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      PROPANE_TEST_REDIS_PORT: '6379'
+      REDIS_HOST: redis
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PHP extensions and Composer
+        run: |
+          if [ "${{ matrix.extension }}" = swow ]; then
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends $PHPIZE_DEPS git unzip libssl-dev libcurl4-openssl-dev
+            curl -sSLf -o /usr/local/bin/install-php-extensions \
+              https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions
+            chmod +x /usr/local/bin/install-php-extensions
+            install-php-extensions pcntl sockets redis @composer
+            curl -sSLf -o /usr/local/bin/pie https://github.com/php/pie/releases/latest/download/pie.phar
+            chmod +x /usr/local/bin/pie
+            pie install "swow/swow-extension:~1.6.0"
+          else
+            docker-php-ext-install pcntl
+          fi
+          php --ri ${{ matrix.extension }}
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-progress
+
+      - name: Run Workerman tests for ${{ matrix.extension }}
+        run: vendor/bin/phpunit --testsuite Workerman --filter ${{ matrix.extension }} --display-skipped
+
+  swoole-threads:
+    name: Workerman jobs on Swoole threads
+    runs-on: ubuntu-24.04
+    container: phpswoole/swoole:6.2.7-php8.4-zts
+    services:
+      redis:
+        image: redis:7-alpine
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      PROPANE_TEST_REDIS_PORT: '6379'
+      REDIS_HOST: redis
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PHP extensions
+        run: docker-php-ext-install pcntl
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-progress
+
+      - name: Run concurrent job tests
+        run: vendor/bin/phpunit --testsuite Workerman --filter concurrent --display-skipped
+
+  frankenphp:
+    name: FrankenPHP
+    runs-on: ubuntu-24.04
+    container: dunglas/frankenphp:1.14.1-php8.4-bookworm
+    env:
+      PROPANE_TEST_FRANKENPHP: /usr/local/bin/frankenphp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PHP extensions and Composer
+        run: install-php-extensions pcntl sockets @composer
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-progress
+
+      - name: Run FrankenPHP tests
+        run: vendor/bin/phpunit --testsuite FrankenPHP --display-skipped

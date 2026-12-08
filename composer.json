@@ -1,13 +1,35 @@
 {
     "name": "webong/propane",
-    "description": "High fuel to boost Laravel procedures and queues",
+    "description": "Run Laravel web procedures and queues on FrankenPHP, RoadRunner, and Workerman through Octane, queue:work, and Horizon.",
+    "keywords": [
+        "laravel",
+        "octane",
+        "horizon",
+        "queue",
+        "workerman",
+        "roadrunner",
+        "frankenphp",
+        "swoole",
+        "swow"
+    ],
+    "homepage": "https://github.com/webong/propane",
     "type": "library",
-    "license": "proprietary",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Wisdom Ebong",
+            "homepage": "https://github.com/webong"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/webong/propane/issues",
+        "source": "https://github.com/webong/propane"
+    },
     "require": {
         "php": "^8.3",
         "ext-pcntl": "*",
         "ext-posix": "*",
-        "laravel/framework": "^13.0",
+        "laravel/framework": "^12.0 || ^13.0",
         "symfony/yaml": "^7.4 || ^8.0"
     },
     "require-dev": {
@@ -18,7 +40,11 @@
         "roadrunner/http": "^4.2",
         "roadrunner/jobs": "^4.9",
         "workerman/redis-queue": "^1.2.2",
-        "workerman/workerman": "^5.2"
+        "workerman/workerman": "^5.2",
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.0",
+        "orchestra/testbench": "^10.0 || ^11.0",
+        "revolt/event-loop": "^1.0"
     },
     "suggest": {
         "laravel/horizon": "Enables Horizon's queue dashboard and commands for Workerman and RoadRunner.",
@@ -47,6 +73,9 @@
         }
     },
     "scripts": {
-        "test": "phpunit"
+        "test": "phpunit",
+        "lint": "pint --test",
+        "format": "pint",
+        "analyse": "phpstan analyse --memory-limit=1G"
     }
 }

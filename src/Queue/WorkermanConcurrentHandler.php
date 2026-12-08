@@ -9,7 +9,12 @@ final class WorkermanConcurrentHandler extends CallQueuedHandler
 {
     protected function dispatchThroughMiddleware(Job $job, $command)
     {
-        return $this->container->make('queue.worker')->withDeadline(
+        $worker = $this->container->make('queue.worker');
+        if (! $worker instanceof WorkermanConcurrentWorker) {
+            return parent::dispatchThroughMiddleware($job, $command);
+        }
+
+        return $worker->withDeadline(
             $job,
             fn () => parent::dispatchThroughMiddleware($job, $command),
         );

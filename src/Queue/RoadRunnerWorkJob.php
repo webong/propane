@@ -2,7 +2,7 @@
 
 namespace Webong\Propane\Queue;
 
-use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\Job as JobContract;
 use Illuminate\Queue\Jobs\Job;
 use Spiral\RoadRunner\Jobs\Task\ReceivedTaskInterface;
@@ -15,7 +15,7 @@ final class RoadRunnerWorkJob extends Job implements JobContract
 
     private ?string $failure = null;
 
-    public function __construct(Application $app, private readonly ReceivedTaskInterface $task, string $connection)
+    public function __construct(Container $app, private readonly ReceivedTaskInterface $task, string $connection)
     {
         $this->container = $app;
         $this->connectionName = $connection;

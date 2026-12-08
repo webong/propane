@@ -14,7 +14,7 @@ final class ForegroundProcess
     public function __construct(private readonly string $statePath) {}
 
     public function run(
-        array | Closure $command,
+        array|Closure $command,
         array $environment,
         Closure $output,
         array $metadata = [],
