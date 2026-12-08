@@ -4,14 +4,15 @@ use Laravel\Octane\ApplicationFactory;
 use Laravel\Octane\Contracts\DispatchesTasks;
 use Laravel\Octane\RequestContext;
 use Laravel\Octane\Worker as OctaneWorker;
-use Webong\Propane\Http\WorkermanClient;
 use Webong\Propane\Http\OctaneTaskDispatcher;
 use Webong\Propane\Http\OctaneTaskPool;
+use Webong\Propane\Http\WorkermanClient;
 use Webong\Propane\Workerman\WorkerTimers;
 use Workerman\Connection\TcpConnection;
 use Workerman\Coroutine\Channel;
 use Workerman\Events;
 use Workerman\Protocols\Http\Request;
+use Workerman\Timer;
 use Workerman\Worker;
 
 [, , $basePath, $pidFile, $address, $workers, $maxRequests, $eventLoop, $taskWorkers] = $argv;
@@ -53,6 +54,8 @@ $release = static function () use ($octane, &$requestLock, &$stopping): void {
         try {
             $octane->terminate();
         } finally {
+            // Closing keeps queued items, so release the slot first for the graceful stop check.
+            $requestLock->pop();
             $requestLock->close();
         }
     } else {
@@ -82,11 +85,35 @@ $server->onWorkerStart = static function () use ($octane, $tasks, $release, &$re
     });
 };
 
-$server->onWorkerStop = static function () use ($octane, &$requestLock, &$stopping): void {
+$server->onWorkerStop = static function (Worker $worker) use ($octane, &$requestLock, &$stopping): void {
     $stopping = true;
     // A coroutine request can still be finishing when Workerman starts shutdown.
     if (! $requestLock?->length()) {
         $octane->terminate();
+    }
+
+    if (Worker::getGracefulStop()) {
+        // Workerman's graceful stop waits until every connection object is destroyed. An
+        // exception trace retained after a request can keep one alive, and idle keep-alive
+        // clients never disconnect, so exit once the active request finishes instead.
+        Timer::repeat(0.01, static function () use ($worker, &$requestLock): void {
+            if ($requestLock?->length()) {
+                return;
+            }
+
+            foreach ($worker->connections as $connection) {
+                $connection->close();
+            }
+
+            if ($worker->connections === []) {
+                Worker::$globalEvent?->stop();
+                try {
+                    exit(0);
+                } catch (Throwable) {
+                    // Swoole reports exit() as an exception inside its event loop.
+                }
+            }
+        });
     }
 };
 
