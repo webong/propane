@@ -1,6 +1,10 @@
 # Propane
 
-Propane extends Laravel Octane with more ways to serve HTTP requests and run concurrent tasks. Use the same Octane commands, including `octane:start` and `octane:reload`.
+[![Tests](https://github.com/webong/propane/actions/workflows/tests.yml/badge.svg)](https://github.com/webong/propane/actions/workflows/tests.yml)
+[![Latest version](https://img.shields.io/packagist/v/webong/propane?include_prereleases)](https://packagist.org/packages/webong/propane)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Propane extends Laravel Octane with more ways to serve web procedures and run concurrent tasks. A web procedure is the work your Laravel app does for each incoming HTTP request. Use the same Octane commands, including `octane:start` and `octane:reload`.
 
 - **FrankenPHP** lets you reserve workers for specific routes and see pool metrics in `octane:status`.
 - **RoadRunner** gets HTTP configuration generated from `config/octane.php` and dedicated workers for `Octane::concurrently()`.
@@ -8,12 +12,62 @@ Propane extends Laravel Octane with more ways to serve HTTP requests and run con
 
 Run background jobs on RoadRunner or Workerman with Laravel’s `queue:work` and supervise those workers with Horizon. Workerman queue workers also support configurable event loops.
 
-## Install
+## Quick start
 
-Propane requires Laravel 13 and PHP 8.3 or newer with `pcntl` and `posix` on Linux or macOS. Install the development version with Composer.
+Install Propane with Octane and Workerman, then point Octane at Workerman.
 
 ```sh
-composer require webong/propane:dev-main
+composer require webong/propane laravel/octane workerman/workerman
+```
+
+```dotenv
+OCTANE_SERVER=workerman
+```
+
+```sh
+php artisan octane:start
+```
+
+Your app now serves web procedures on Workerman. `octane:status`, `octane:reload`, and `octane:stop` work as before.
+
+To run background jobs on Workerman too, add `'runner' => 'workerman'` to a queue connection in `config/queue.php`. Then keep using `php artisan queue:work` or `php artisan horizon`. [Workerman queues](#workerman-queues)
+
+## What Propane adds to Octane
+
+| Feature | FrankenPHP | RoadRunner | Workerman |
+| --- | --- | --- | --- |
+| `octane:start`, `octane:status`, `octane:reload`, and `octane:stop` | ✓ | ✓ | ✓ New Octane server |
+| Server configuration from Laravel config | Generated Caddyfile | Generated `.rr.yaml` | ✓ |
+| Dedicated workers for slow routes | ✓ Route pools | — | — |
+| Pool metrics in `octane:status` | ✓ Busy workers, waiting requests, and wait times | — | — |
+| `Octane::concurrently()` | Runs tasks one after another, as in stock Octane | ✓ Task workers | ✓ Task workers |
+| Event loops | — | — | Select, Event, Ev, Fiber, Swoole, and Swow |
+| Worker timers | — | — | ✓ |
+| Laravel cache store | — | ✓ RoadRunner KV on Laravel 13 | — |
+| Jobs with `queue:work` and Horizon | — | ✓ Nine RoadRunner Jobs brokers | ✓ Your existing queue driver, such as Redis or database |
+| `Schedule::command(...)->runner(...)` | — | ✓ | ✓ |
+
+Swoole and OpenSwoole keep using Octane’s own server. Propane leaves their behavior unchanged.
+
+## Known limitations
+
+- Propane is early. Expect changes between `0.x` releases.
+- Propane runs on Linux and macOS and needs PHP’s `pcntl` and `posix` extensions.
+- Workerman buffers responses, including streamed responses and file downloads. Use a reverse proxy for TLS and static files.
+- With coroutine event loops, each Workerman worker handles one Laravel request at a time.
+- Workerman’s Swow event loop requires Swow 1.6. With Swow 2, Workerman doesn’t receive stop or reload signals. Don’t load Swow in a PHP runtime that uses the Fiber event loop.
+- Running several Laravel jobs in one Workerman process needs a thread-safe PHP build and Swoole 6.2 with thread support.
+- `Octane::concurrently()` task workers accept tasks and results up to 10 MiB, and they end overrunning tasks at whole-second resolution.
+- Workerman Redis wake-ups require standalone Redis. Redis Cluster connections use Laravel’s polling.
+- RoadRunner Jobs doesn’t run Laravel’s Redis queues. Use Workerman or Laravel’s worker for Redis.
+- The RoadRunner cache store requires Laravel 13 because of the RoadRunner Laravel bridge. Other features support Laravel 12 and 13.
+
+## Install
+
+Propane requires Laravel 12 or 13 and PHP 8.3 or newer with `pcntl` and `posix` on Linux or macOS.
+
+```sh
+composer require webong/propane
 ```
 
 Propane installs without a worker runtime. Add the packages for the drivers you use. Propane extends the commands from Octane and Horizon when the app installs those packages.
@@ -94,7 +148,8 @@ To choose the Workerman HTTP event loop, add this entry to `config/octane.php`.
 | --- | --- |
 | `auto` | Uses `event` when its PHP extension is loaded and `select` otherwise. |
 | `select` | Uses PHP's built-in stream selection. |
-| `event`, `ev`, `swoole`, `swow` | Load the corresponding PHP extension in the CLI runtime. |
+| `event`, `ev`, `swoole` | Load the corresponding PHP extension in the CLI runtime. |
+| `swow` | Load Swow 1.6 in the CLI runtime, for example with `pie install swow/swow-extension:~1.6.0`. |
 | `fiber` | Install the `revolt/event-loop` Composer package. |
 
 With coroutine event loops, each worker handles one Laravel request at a time to preserve Octane's request isolation. Rebuild Laravel's config cache if you use it, then stop and start Octane to apply a new event loop. [Workerman event loops](https://manual.workerman.net/doc/en/coroutine/coroutine.html)
@@ -285,6 +340,8 @@ Install the Laravel bridge to use RoadRunner KV through Laravel's cache API.
 composer require roadrunner-php/laravel-bridge:^6.8
 ```
 
+This cache store requires Laravel 13. The bridge’s store implements a cache method that Laravel 12 doesn’t have.
+
 Add this entry under `stores` in `config/cache.php`.
 
 ```php
@@ -446,15 +503,50 @@ Job history begins when the integration observes a Laravel job being queued or e
 
 ## Benchmarks
 
-See the [benchmark reports](benchmarks/README.md) for Workerman event loops, RoadRunner, and stock Octane. The reports include HTTP and gRPC throughput, queue drain rates, and worker scaling.
+Short JSON requests with two PHP workers. Each value is the median of three trials.
 
-## Verify
+| Server | Requests/s | p95 latency |
+| --- | ---: | ---: |
+| Octane · RoadRunner | 4,100 | 11.4 ms |
+| Octane · FrankenPHP | 4,560 | 13.1 ms |
+| Octane · Swoole 6.2.7 | 5,863 | 7.1 ms |
+| Propane · Workerman on Swoole 6.2.7 | 6,719 | 6.8 ms |
+| Propane · Workerman on Event | 6,897 | 6.3 ms |
+
+FrankenPHP route pools protect fast routes from slow ones. With slow report requests filling every worker, a fast route’s p95 latency was 318 ms on a shared pool. Reserving one of four workers for reports brought it to 4.6 ms, while reports throughput fell from 37.3 to 9.7 requests/s. Splitting the workers two and two gave 5.0 ms and 19.0 reports/s.
+
+Workerman timed out more fast requests than the other servers when slow requests filled its workers. These short trials ran on an Apple M3 Pro Linux VM, so measure your own workload before choosing a server. The [benchmark reports](benchmarks/README.md) include the full results, queue drain rates, worker scaling, and the load generators.
+
+## Testing
 
 ```sh
 composer install
 PROPANE_TEST_RR=/path/to/rr PROPANE_TEST_REDIS_PORT=6379 composer test
 ```
 
-The tests boot isolated Laravel apps. They cover request isolation, queue dispatch, worker recycling, retry, and graceful shutdown. Setting `PROPANE_TEST_RR` enables RoadRunner integration tests. Setting `PROPANE_TEST_REDIS_PORT` with phpredis enabled adds the Redis queue test against a local Redis instance.
+The tests boot isolated Laravel apps. They cover request isolation, queue dispatch, worker recycling, retry, and graceful shutdown. Run one runtime with `composer test -- --testsuite Workerman`. The suites are `Workerman`, `RoadRunner`, `FrankenPHP`, and `Laravel`.
 
-Set `PROPANE_TEST_FRANKENPHP` to a FrankenPHP binary to run the HTTP configuration, pool, and status integration tests. These tests use FrankenPHP 1.14.
+Tests that need a runtime or PHP extension that isn’t available are skipped. Set these variables to enable more of them.
+
+| Variable | Enables |
+| --- | --- |
+| `PROPANE_TEST_RR` | RoadRunner HTTP, task worker, cache, and queue tests. Download the binary with `vendor/bin/rr get-binary`. |
+| `PROPANE_TEST_REDIS_PORT` | Redis queue and Horizon tests. Requires the `redis` PHP extension. |
+| `PROPANE_TEST_FRANKENPHP` | FrankenPHP configuration, pool, and status tests. These tests use FrankenPHP 1.14. |
+
+The Workerman event loop tests also run when the `event`, `ev`, `swoole`, or `swow` extension is loaded.
+
+Check formatting and types before opening a pull request.
+
+```sh
+composer lint
+composer analyse
+```
+
+## Contributing
+
+Issues and pull requests are welcome. GitHub Actions runs the test suites for each supported PHP and Laravel version, plus FrankenPHP, Swoole, and Swow. [Open an issue](https://github.com/webong/propane/issues)
+
+## License
+
+Propane is open-source software licensed under the [MIT license](LICENSE).
