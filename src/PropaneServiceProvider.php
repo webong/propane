@@ -2,6 +2,7 @@
 
 namespace Webong\Propane;
 
+use Illuminate\Console\Scheduling\Event;
 use Illuminate\Queue\Console\WorkCommand;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Env;
@@ -14,6 +15,8 @@ use Laravel\Horizon\Http\Controllers\MasterSupervisorController;
 use Laravel\Horizon\MasterSupervisorCommands\AddSupervisor;
 use Laravel\Horizon\SupervisorFactory;
 use Laravel\Octane\Commands as Octane;
+use Laravel\Octane\Contracts\DispatchesTasks;
+use Laravel\Octane\Events\RequestReceived;
 use Psr\Log\LoggerInterface;
 use RoadRunner\PsrLogger\RpcLogger;
 use Spiral\RoadRunnerLaravel\Logging\LoggerServiceProvider;
@@ -29,13 +32,39 @@ use Webong\Propane\Horizon\RunnerStatus;
 use Webong\Propane\Horizon\RunnerSupervisorFactory;
 use Webong\Propane\Horizon\TrackJobs;
 use Webong\Propane\Horizon\Workload;
+use Webong\Propane\Http\FrankenPhpMetrics;
+use Webong\Propane\Http\OctaneTaskDispatcher;
+use Webong\Propane\Http\OctaneTaskPool;
 use Webong\Propane\Queue\RoadRunnerConnection;
 use Webong\Propane\Queue\RoadRunnerConnector;
+use Webong\Propane\Scheduling\DispatchScheduledCommand;
 
 final class PropaneServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        $taskSocket = getenv(OctaneTaskPool::SOCKET_ENV);
+        if ($taskSocket !== false && getenv('RR_MODE') === 'http') {
+            $this->app->instance(DispatchesTasks::class, new OctaneTaskDispatcher($taskSocket));
+        }
+
+        Event::macro('runner', function (
+            string $runner,
+            ?string $connection = null,
+            ?string $queue = null,
+        ): Event {
+            return DispatchScheduledCommand::route($this, $runner, $connection, $queue);
+        });
+
+        $this->commands([DispatchScheduledCommand::class]);
+    }
+
     public function boot(): void
     {
+        if (function_exists('frankenphp_handle_request') && config('octane.frankenphp.wait_metrics') === true) {
+            $this->app['events']->listen(RequestReceived::class, [FrankenPhpMetrics::class, 'recordWait']);
+        }
+
         $this->app->booted(function (): void {
             if ($this->app->providerIsLoaded(HorizonServiceProvider::class)) {
                 $this->app->singleton(TrackJobs::class);

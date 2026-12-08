@@ -5,9 +5,9 @@ namespace Webong\Propane\Http;
 use Closure;
 use InvalidArgumentException;
 use RuntimeException;
-use Symfony\Component\Process\Process;
 use Webong\Propane\Process\ForegroundProcess;
 use Webong\Propane\Workerman\EventLoop;
+use Webong\Propane\Workerman\WorkerTimers;
 use Workerman\Worker;
 
 final class WorkermanServer implements ManagedOctaneServer
@@ -28,14 +28,15 @@ final class WorkermanServer implements ManagedOctaneServer
 
         $host = $options->host;
         $port = filter_var($options->port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
-        $workers = $options->workers === 'auto' ? $this->cpuCount() : filter_var($options->workers, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $workers = $options->workers === 'auto' ? OctaneStartOptions::cpuCount() : filter_var($options->workers, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $maxRequests = filter_var($options->maxRequests, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $taskWorkers = $options->taskWorkers();
 
         if ($port === false || $workers === false || $maxRequests === false || ! filter_var(trim($host, '[]'), FILTER_VALIDATE_IP)) {
             throw new InvalidArgumentException('Workerman requires an IP address, a valid port, and positive worker and max-request counts.');
         }
-
         $eventLoop = EventLoop::resolve(config('octane.workerman.event_loop') ?? 'auto', 'octane.workerman.event_loop');
+        WorkerTimers::configured(config('octane.workerman.timers', []));
         $host = str_contains($host, ':') ? '['.trim($host, '[]').']' : $host;
         $command = [
             PHP_BINARY,
@@ -46,7 +47,8 @@ final class WorkermanServer implements ManagedOctaneServer
             "$host:$port",
             (string) $workers,
             (string) $maxRequests,
-            ...($eventLoop === null ? [] : [$eventLoop]),
+            $eventLoop ?? '',
+            (string) $taskWorkers,
         ];
         $environment = [
             'APP_ENV' => app()->environment(),
@@ -76,12 +78,5 @@ final class WorkermanServer implements ManagedOctaneServer
     public function stopChild(): void
     {
         $this->process->stopChild(SIGQUIT);
-    }
-
-    private function cpuCount(): int
-    {
-        $process = new Process(PHP_OS_FAMILY === 'Darwin' ? ['sysctl', '-n', 'hw.logicalcpu'] : ['getconf', '_NPROCESSORS_ONLN']);
-
-        return $process->run() === 0 ? max(1, (int) $process->getOutput()) : 1;
     }
 }

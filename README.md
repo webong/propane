@@ -34,6 +34,7 @@ Add the settings you need to `config/octane.php`.
     'max_threads' => 12,
     'max_wait_time' => '2s',
     'metrics' => true,
+    'wait_metrics' => true,
     'pools' => [
         'reports' => [
             'paths' => ['/reports', '/reports/*'],
@@ -52,6 +53,8 @@ php artisan octane:status --server=frankenphp
 Propane writes `storage/framework/propane/frankenphp/Caddyfile` at startup when this configuration is present. An explicit `--caddyfile` takes precedence. Octane continues to control the default worker count and request limit. `num_threads` starts threads for requests outside the worker pools, and `max_threads` caps threads across the process. `max_wait_time` limits how long a request waits for a free PHP thread. `max_threads` also accepts `auto`. [FrankenPHP thread configuration](https://frankenphp.dev/docs/config/)
 
 Each named pool reserves its own workers for the configured paths. Set the pool's optional `max_threads` to cap its concurrency. Include both `/reports` and `/reports/*` to cover the endpoint and its subpaths. Other Laravel requests go to Octane's default pool. With `metrics` enabled, `octane:status` reads the local Caddy admin endpoint and displays ready and busy workers, waiting HTTP requests, and worker restarts per pool. [FrankenPHP worker metrics](https://frankenphp.dev/docs/metrics/)
+
+Enable `wait_metrics` alongside `metrics` to add average and maximum wait times per pool. Propane measures from Caddy's handoff to FrankenPHP until the request enters Octane. The figures cover requests that reached PHP since the server started.
 
 ## Workerman
 
@@ -91,6 +94,45 @@ To choose the Workerman HTTP event loop, add this entry to `config/octane.php`.
 With coroutine event loops, each worker handles one Laravel request at a time to preserve Octane's request isolation. Rebuild Laravel's config cache if you use it, then stop and start Octane to apply a new event loop. [Workerman event loops](https://manual.workerman.net/doc/en/coroutine/coroutine.html)
 
 If Xdebug crashes a Swoole worker in Sail, start Octane with `XDEBUG_MODE=off`.
+
+#### Concurrent tasks
+
+Start Workerman with a dedicated Octane task pool.
+
+```sh
+php artisan octane:start --server=workerman --task-workers=4
+```
+
+You can also set `task_workers` in `config/octane.php`. It defaults to `0`. Set it to `auto` to use the CPU count. Call Octane from your request as usual.
+
+```php
+use Laravel\Octane\Facades\Octane;
+
+['users' => $users, 'teams' => $teams] = Octane::concurrently([
+    'users' => static fn () => App\Models\User::count(),
+    'teams' => static fn () => App\Models\Team::count(),
+]);
+```
+
+Each task runs in a warm PHP process separate from the HTTP worker, using Octane's task lifecycle. Pass serializable values into closures and return serializable results. Each request to a task worker and its result have a 10 MiB limit. Task workers run one task at a time, recycle at the same limit as `--max-requests`, and reload with `octane:reload`. Workerman's `event_loop` setting continues to choose the HTTP event loop.
+
+Swow can serve HTTP while the task pool runs in a separate PHP runtime. Propane disables Swow's stream hooks in the task runtime to keep the shared socket independent of the HTTP event loop.
+
+`Octane::concurrently()` waits up to its usual deadline in milliseconds, including time spent waiting for a worker. When part of a batch completes, Octane returns `false` for each unfinished task. Expired tasks still waiting for a worker are skipped. An active task that overruns its deadline ends when its worker's process alarm fires, at whole-second resolution.
+
+#### Worker timers
+
+Add invokable classes and their intervals in seconds under `octane.workerman.timers`. Laravel resolves the handlers and injects their dependencies.
+
+```php
+'workerman' => [
+    'timers' => [
+        App\Timers\RefreshLocalState::class => 5,
+    ],
+],
+```
+
+Each HTTP worker registers its own timers and runs callbacks in its worker application. Coroutine loops skip ticks while the worker is handling a request or another timer. Busy synchronous loops delay timer callbacks. Keep callbacks short. Use scheduled commands for work that should follow Laravel's scheduler and queue lifecycle.
 
 <a name="workerman-queues"></a>
 
@@ -179,6 +221,22 @@ The job's `$timeout` or the worker's `--timeout` sets a cooperative deadline for
 
 Run `php artisan queue:work fetch` or point a Horizon supervisor at the `fetch` connection. The limit applies to each PHP worker, so two Horizon processes with `concurrency` set to `4` can run up to eight jobs at once.
 
+### Schedule / Console
+
+Chain `->runner('workerman')` on an Artisan command in `routes/console.php` to queue each due run on Workerman. Propane uses Laravel's default queue connection when it uses Workerman, or the sole configured Workerman connection. Pass `connection` and `queue` to choose a destination explicitly.
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('reports:generate', ['--period' => 'daily'])
+    ->dailyAt('03:00')
+    ->runner('workerman');
+```
+
+Run Laravel's scheduler and start a worker for the selected queue through `queue:work` or Horizon. For the Workerman Redis connection above, `php artisan queue:work redis` serves its default queue. The worker runs the command without prompts, writes its output to stderr, and treats nonzero exit codes as job failures.
+
+Schedule hooks and `withoutOverlapping()` apply to dispatch. Use a shared cache for `onOneServer()`. To prevent simultaneous command execution across workers, implement Laravel's `Isolatable` and include `--isolated` in the command arguments. [Laravel scheduling](https://laravel.com/php/docs/13.x/scheduling) · [Isolatable commands](https://laravel.com/php/docs/13.x/artisan#isolatable-commands)
+
 ## RoadRunner
 
 Put the `rr` binary in the app directory or on `PATH`. You can also set its path in the configuration for each workload.
@@ -198,6 +256,46 @@ php artisan octane:start --server=roadrunner
 ```
 
 If you supply a custom RoadRunner worker via `octane.roadrunner.command`, `octane:reload` needs `roadrunner/goridge` for RPC. `roadrunner/http` normally installs it through its dependencies.
+
+Propane generates the HTTP `.rr.yaml` in `storage/framework/propane/roadrunner-http` at startup.
+
+#### Octane task workers
+
+Start RoadRunner with its Service plugin available and enable the task pool.
+
+```sh
+php artisan octane:start --server=roadrunner --task-workers=4
+```
+
+`Octane::concurrently()` returns results to the HTTP request from warm task workers. The Service plugin supervises the pool and Propane reloads it with `octane:reload`. The Workerman [concurrent tasks](#concurrent-tasks) section describes the same closure format, deadlines, and partial results. [RoadRunner Service plugin](https://docs.roadrunner.dev/docs/plugins/service)
+
+#### RoadRunner cache
+
+Install the Laravel bridge to use RoadRunner KV through Laravel's cache API.
+
+```sh
+composer require roadrunner-php/laravel-bridge:^6.8
+```
+
+Add this entry under `stores` in `config/cache.php`.
+
+```php
+'roadrunner' => [
+    'driver' => 'roadrunner',
+],
+```
+
+Restart Octane to generate the `kv` section in the HTTP `.rr.yaml`.
+
+```php
+use Illuminate\Support\Facades\Cache;
+
+Cache::store('roadrunner')->put('summary', $summary, 60);
+```
+
+Memory is the default. Workers use the same cache when they connect to the same RoadRunner RPC endpoint. A RoadRunner restart clears memory-backed entries. For a CLI process that needs this store, set `RR_RPC` to the HTTP server's RPC address. Use Redis when the cache must be shared across independent servers.
+
+To use another RoadRunner KV backend, set `kv.driver` and `kv.config` on the cache store. The generated storage name follows the bridge's `roadrunner.cache.storage` setting and defaults to `cache`. [RoadRunner KV configuration](https://docs.roadrunner.dev/docs/key-value/overview-kv)
 
 ### Queues (jobs)
 
@@ -312,9 +410,23 @@ RoadRunner starts one process per connection. Supervisors sharing that connectio
 
 Choose either Horizon or a standalone `queue:work` for each RoadRunner connection. Horizon commands control the workers started by Horizon. Dispatching to a paused pipeline leaves it paused. Set RoadRunner's `endure.grace_period` to allow jobs to finish on shutdown.
 
-### Generated configuration
+Propane generates `.rr.yaml` for each queue connection in `storage/framework/propane/roadrunner-jobs/connection-<name>`. Generated HTTP and queue files use mode `0600` and are replaced at startup. After changing Laravel configuration, rebuild the config cache if you use one and restart the affected process.
 
-Propane writes `.rr.yaml` with mode `0600` under `storage/framework/propane/roadrunner-http` for HTTP and `storage/framework/propane/roadrunner-jobs/connection-<name>` for each queue connection. These files are replaced on startup. After changing Laravel configuration, rebuild the Laravel config cache if you use one and restart the affected process.
+### Schedule / Console
+
+Chain `->runner('roadrunner')` on an Artisan command in `routes/console.php` to publish each due run as a RoadRunner job. Propane uses Laravel's default queue connection when it uses RoadRunner, or the sole configured RoadRunner connection. Pass `connection` and `queue` to select a connection and pipeline explicitly.
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('reports:send')
+    ->dailyAt('04:00')
+    ->runner('roadrunner', connection: 'roadrunner', queue: 'reports');
+```
+
+Run Laravel's scheduler and start the RoadRunner queue with `php artisan queue:work roadrunner --queue=reports` or Horizon so the Jobs RPC endpoint is available when the schedule publishes. The worker runs the command without prompts, writes its output to stderr, and treats nonzero exit codes as job failures. [RoadRunner Jobs](https://docs.roadrunner.dev/docs/queues-and-jobs/overview-queues)
+
+Schedule hooks and `withoutOverlapping()` apply to publishing. Use a shared cache for `onOneServer()`. To prevent simultaneous command execution across workers, implement Laravel's `Isolatable` and include `--isolated` in the command arguments. [Laravel scheduling](https://laravel.com/php/docs/13.x/scheduling) · [Isolatable commands](https://laravel.com/php/docs/13.x/artisan#isolatable-commands)
 
 ## Queue dashboard
 

@@ -17,11 +17,12 @@ final class StatusServer extends StatusCommand
             if ((int) $result === self::SUCCESS
                 && $this->selectedServer() === 'frankenphp'
                 && config('octane.frankenphp.metrics') === true) {
-                $workers = app(FrankenPhpMetrics::class)->workers();
+                $wait = config('octane.frankenphp.wait_metrics') === true;
+                $workers = app(FrankenPhpMetrics::class)->workers($wait);
                 if ($workers === []) {
                     $this->components->warn('FrankenPHP worker metrics are unavailable.');
                 } else {
-                    $this->table(['Pool', 'Ready', 'Busy', 'Waiting', 'Restarts'], $workers);
+                    $this->table(['Pool', 'Ready', 'Busy', 'Waiting', 'Restarts', ...($wait ? ['Avg wait', 'Max wait'] : [])], $workers);
                 }
             }
 

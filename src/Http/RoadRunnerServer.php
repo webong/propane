@@ -7,10 +7,13 @@ use InvalidArgumentException;
 use RuntimeException;
 use Spiral\Goridge\RPC\RPC;
 use Spiral\RoadRunner\Http\PSR7Worker;
+use Spiral\RoadRunnerLaravel\Cache\CacheServiceProvider;
 use Webong\Propane\RoadRunner\RoadRunnerProcess;
 
 final class RoadRunnerServer implements ManagedOctaneServer
 {
+    private const TASK_SERVICE = 'propane-tasks';
+
     private readonly RoadRunnerProcess $process;
 
     public function __construct()
@@ -51,7 +54,35 @@ final class RoadRunnerServer implements ManagedOctaneServer
             throw new RuntimeException('Install roadrunner/http to serve HTTP with RoadRunner and Octane.');
         }
 
-        return $this->process->start($options, $rpc, app()->environment(), $output, $runtime, $start->option('log-level'));
+        $sections = $this->cacheSections();
+        $taskWorkers = $start->taskWorkers();
+        $tasks = $taskWorkers > 0 ? new OctaneTaskPool($taskWorkers, $options['pool']['max_jobs']) : null;
+
+        try {
+            if ($tasks !== null) {
+                $sections['service'][self::TASK_SERVICE] = [
+                    'command' => $tasks->serviceCommand(base_path()),
+                    'remain_after_exit' => true,
+                    'restart_sec' => 1,
+                    'timeout_stop_sec' => 5,
+                    'env' => ['RR_RPC' => $rpc],
+                ];
+            }
+
+            return $this->process->start(
+                $options,
+                $rpc,
+                app()->environment(),
+                $output,
+                $runtime,
+                $start->option('log-level'),
+                workerEnvironment: $tasks === null ? [] : [OctaneTaskPool::SOCKET_ENV => $tasks->socket()],
+                metadata: ['task_pool' => $tasks !== null],
+                pluginSections: $sections,
+            );
+        } finally {
+            $tasks?->close();
+        }
     }
 
     public function running(): bool
@@ -61,8 +92,9 @@ final class RoadRunnerServer implements ManagedOctaneServer
 
     public function reload(): bool
     {
-        $rpc = $this->process->rpc();
-        if ($rpc === null) {
+        $state = $this->process->state();
+        $address = $state['metadata']['rpc'] ?? null;
+        if ($address === null) {
             return false;
         }
 
@@ -70,7 +102,12 @@ final class RoadRunnerServer implements ManagedOctaneServer
             throw new RuntimeException('Install roadrunner/goridge to reload the RoadRunner HTTP worker pool.');
         }
 
-        if (RPC::create($rpc)->call('resetter.Reset', 'http') !== true) {
+        $rpc = RPC::create($address);
+        if (($state['metadata']['task_pool'] ?? false)
+            && ($rpc->call('service.Restart', ['name' => self::TASK_SERVICE])['ok'] ?? false) !== true) {
+            throw new RuntimeException('RoadRunner did not restart the Octane task pool.');
+        }
+        if ($rpc->call('resetter.Reset', 'http') !== true) {
             throw new RuntimeException('RoadRunner did not confirm the HTTP pool reset.');
         }
 
@@ -85,6 +122,31 @@ final class RoadRunnerServer implements ManagedOctaneServer
     public function stopChild(): void
     {
         $this->process->stopChild();
+    }
+
+    private function cacheSections(): array
+    {
+        if (config('cache.stores.roadrunner.driver') !== 'roadrunner') {
+            return [];
+        }
+
+        if (! app()->providerIsLoaded(CacheServiceProvider::class)) {
+            throw new RuntimeException('Enable the cache service provider from roadrunner-php/laravel-bridge to use the RoadRunner cache store.');
+        }
+
+        $storage = config('roadrunner.cache.storage', 'cache');
+        $kv = config('cache.stores.roadrunner.kv', ['driver' => 'memory']);
+        if (! is_string($storage) || trim($storage) === ''
+            || ! is_array($kv) || ! is_string($kv['driver'] ?? null) || trim($kv['driver']) === ''
+            || (array_key_exists('config', $kv) && ! is_array($kv['config']))) {
+            throw new InvalidArgumentException('Define a RoadRunner KV driver and optional config array in cache.stores.roadrunner.kv, and a non-empty roadrunner.cache.storage name.');
+        }
+
+        if (($kv['config'] ?? []) === []) {
+            $kv['config'] = (object) [];
+        }
+
+        return ['kv' => [$storage => $kv]];
     }
 
     private function address(string $host, string $port): string

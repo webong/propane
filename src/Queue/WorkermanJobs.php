@@ -30,7 +30,7 @@ final class WorkermanJobs implements QueueRunner
         $this->ensureInstalled();
 
         $connection = $supervisor['connection'];
-        $this->ensureWorkerConnection($connection);
+        self::ensureWorkerConnection($connection);
         $options = [
             'connection' => $connection,
             '--queue' => $supervisor['queue'],
@@ -54,7 +54,7 @@ final class WorkermanJobs implements QueueRunner
     {
         $this->ensureInstalled();
 
-        $this->ensureWorkerConnection($options['connection']);
+        self::ensureWorkerConnection($options['connection']);
 
         return $this->run($options, 1, $output);
     }
@@ -152,7 +152,7 @@ final class WorkermanJobs implements QueueRunner
         }
     }
 
-    private function ensureWorkerConnection(string $connection): void
+    public static function ensureWorkerConnection(string $connection): void
     {
         $definition = config('queue.connections', [])[$connection] ?? [];
         if (! isset($definition['driver'])

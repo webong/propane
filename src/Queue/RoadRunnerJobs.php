@@ -86,7 +86,7 @@ final class RoadRunnerJobs implements QueueRunner
             ],
             shouldStop: $session?->monitor(RPC::create($rpc, new ProtobufCodec)),
             metadata: ['connection' => $this->connectionName, 'supervisor' => $supervisor['name'] ?? null],
-            brokerSections: $definition->brokerSections(),
+            pluginSections: $definition->brokerSections(),
             monitor: $monitor,
         );
     }

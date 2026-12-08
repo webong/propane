@@ -46,7 +46,12 @@ final class FrankenPhpCaddyfile
             throw new InvalidArgumentException('Set octane.frankenphp.metrics to true or false.');
         }
 
-        $pools = $this->pools($settings['pools'] ?? []);
+        $waitMetrics = $settings['wait_metrics'] ?? false;
+        if (! is_bool($waitMetrics) || ($waitMetrics && ! $metrics)) {
+            throw new InvalidArgumentException('Set octane.frankenphp.wait_metrics to true only when metrics is enabled.');
+        }
+
+        $pools = $this->pools($settings['pools'] ?? [], $waitMetrics);
         $octane = InstalledVersions::getInstallPath('laravel/octane');
         $template = $octane.'/src/Commands/stubs/Caddyfile';
         if (! $this->files->isFile($template)) {
@@ -58,8 +63,10 @@ final class FrankenPhpCaddyfile
         $config = str_replace("\tfrankenphp {", ($metrics ? "\tmetrics\n" : '')."\tfrankenphp {"
             .($threads === [] ? '' : "\n\t\t".implode("\n\t\t", $threads)), $template, $globalBlocks);
         $directive = '{$CADDY_SERVER_WORKER_DIRECTIVE}';
-        $config = str_replace("\t\t\t$directive", "\t\t\tname default\n\t\t\t$directive", $config, $defaultWorkers);
-        $config = str_replace("\t\tphp_server {", "\t\tphp_server {".$pools, $config, $httpBlocks);
+        $defaultEnv = $waitMetrics ? "\t\t\tenv PROPANE_FRANKENPHP_POOL default\n" : '';
+        $config = str_replace("\t\t\t$directive", "\t\t\tname default\n".$defaultEnv."\t\t\t$directive", $config, $defaultWorkers);
+        $waitEnv = $waitMetrics ? "\n\t\t\tenv PROPANE_FRANKENPHP_QUEUED_AT {time.now.unix_ms}" : '';
+        $config = str_replace("\t\tphp_server {", "\t\tphp_server {".$waitEnv.$pools, $config, $httpBlocks);
         if ($globalBlocks !== 1 || $defaultWorkers !== 1 || $httpBlocks !== 1) {
             throw new RuntimeException('Propane could not adapt Octane’s FrankenPHP Caddyfile. Pass a custom --caddyfile.');
         }
@@ -72,7 +79,7 @@ final class FrankenPhpCaddyfile
         return $path;
     }
 
-    private function pools(mixed $pools): string
+    private function pools(mixed $pools, bool $waitMetrics): string
     {
         if (! is_array($pools)) {
             throw new InvalidArgumentException('Set octane.frankenphp.pools to an array of named pools.');
@@ -108,6 +115,7 @@ final class FrankenPhpCaddyfile
             $config .= "\n\t\t\tworker {\n\t\t\t\tfile \"$worker\"\n\t\t\t\tname $name"
                 ."\n\t\t\t\tnum $workers"
                 .($limit === null ? '' : "\n\t\t\t\tmax_threads $limit")
+                .($waitMetrics ? "\n\t\t\t\tenv PROPANE_FRANKENPHP_POOL $name" : '')
                 ."\n\t\t\t\tmatch $matches\n\t\t\t\t$watch\n\t\t\t}";
         }
 

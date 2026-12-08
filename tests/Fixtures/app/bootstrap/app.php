@@ -2,12 +2,16 @@
 
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Laravel\Horizon\Horizon;
 use Laravel\Horizon\HorizonServiceProvider;
 use Laravel\Octane\Events\TaskReceived;
 use Laravel\Octane\Events\TaskTerminated;
+use Laravel\Octane\Exceptions\TaskException;
+use Laravel\Octane\Exceptions\TaskTimeoutException;
+use Laravel\Octane\Facades\Octane;
 use Webong\Propane\PropaneServiceProvider;
 use Webong\Propane\Tests\Fixtures\QueueProbeJob;
 use Webong\Propane\Tests\Fixtures\RecordJob;
@@ -42,6 +46,78 @@ $app = Application::configure(basePath: dirname(__DIR__))
             ];
         });
 
+        Route::post('/tasks/{operation}', static function (Request $request, string $operation): array {
+            if ($operation === 'dispatch') {
+                Octane::tasks()->dispatch([static fn () => touch(storage_path('dispatched-task'))]);
+
+                return ['dispatched' => true];
+            }
+
+            app()->instance('propane.test.task-scope', 'http-request');
+            $probe = static function (string $name, string $other): Closure {
+                return static function () use ($name, $other): array {
+                    $previous = app()->bound('propane.test.task-scope') ? app('propane.test.task-scope') : null;
+                    app()->instance('propane.test.task-scope', $name);
+
+                    touch(storage_path($name));
+                    $deadline = hrtime(true) + 2_000_000_000;
+                    while (! is_file(storage_path($other))) {
+                        if (hrtime(true) >= $deadline) {
+                            throw new RuntimeException('The other task did not run concurrently.');
+                        }
+                        usleep(2_000);
+                        clearstatcache();
+                    }
+
+                    return [getmypid(), $previous, app('propane.test.octane-task')];
+                };
+            };
+
+            try {
+                $value = $request->input('value');
+                $results = match ($operation) {
+                    'pair' => Octane::concurrently([
+                        'first' => $probe($value.'-first', $value.'-second'),
+                        'second' => $probe($value.'-second', $value.'-first'),
+                    ]),
+                    'values' => Octane::concurrently([
+                        3 => static fn () => null,
+                        'false' => static fn () => false,
+                    ]),
+                    'large' => Octane::concurrently([
+                        static fn () => strlen($value),
+                        static fn () => str_repeat('x', 256_000),
+                    ]),
+                    'error' => Octane::concurrently([static fn () => throw new LogicException('task failed')]),
+                    'cache' => Octane::concurrently([static fn () => Cache::store('roadrunner')->get('probe')]),
+                    'partial' => Octane::concurrently([
+                        'slow' => static fn () => usleep(250_000),
+                        'fast' => static fn () => 42,
+                    ], 75),
+                    'timeout' => Octane::concurrently([static function (): void {
+                        file_put_contents(storage_path('timed-out-task'), getmypid());
+                        sleep(30);
+                    }], 75),
+                };
+            } catch (TaskException $exception) {
+                return ['error' => $exception->getClass(), 'message' => $exception->getMessage()];
+            } catch (TaskTimeoutException) {
+                return ['timeout' => true];
+            }
+
+            return ['pid' => getmypid(), 'scope' => app('propane.test.task-scope'), 'results' => $results];
+        });
+
+        Route::post('/cache', static function (Request $request): array {
+            $cache = Cache::store('roadrunner');
+            $previous = $cache->get('probe');
+            if ($request->input('value') !== null) {
+                $cache->put('probe', $request->input('value'), 60);
+            }
+
+            return ['pid' => getmypid(), 'previous' => $previous];
+        });
+
         Route::post('/enqueue', static function (Request $request): array {
             Queue::connection($request->query('connection'))->push(new RecordJob(storage_path('completed')));
 
@@ -63,7 +139,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
 
             return ['queued' => true];
         });
-    })->withMiddleware()->withExceptions()->create();
+    }, commands: dirname(__DIR__).'/routes/console.php')->withMiddleware()->withExceptions()->create();
 
 $app->scoped('propane.test.queue-scope', static fn () => new \stdClass);
 $app->alias('propane.test.queue-scope', \stdClass::class);

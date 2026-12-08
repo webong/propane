@@ -142,6 +142,136 @@ final class RuntimeTest extends TestCase
         $this->assertStringContainsString('octane.workerman.event_loop', $server->getOutput());
     }
 
+    public function test_workerman_runs_config_cached_timers_once_per_http_worker(): void
+    {
+        $this->env['PROPANE_TEST_WORKERMAN_TIMERS'] = '1';
+        $this->artisan('config:cache')->mustRun();
+        $port = $this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=2', '--task-workers=1');
+        $master->start();
+
+        try {
+            $timers = $this->await($master, function () {
+                $files = glob($this->appPath.'/storage/timer-*');
+
+                return count($files) === 2 && collect($files)->every(
+                    static fn (string $file) => substr_count(file_get_contents($file), "tick\n") >= 2
+                ) ? $files : null;
+            });
+            $this->assertCount(2, $timers);
+            $this->assertContains($this->appPath.'/storage/timer-'.$this->request($port, 'ready')['pid'], $timers);
+
+            $this->artisan('octane:reload')->mustRun();
+            $this->await($master, fn () => count(glob($this->appPath.'/storage/timer-*')) === 4);
+            $this->assertNotContains($this->appPath.'/storage/timer-'.$this->request($port, 'reloaded')['pid'], $timers);
+            $this->artisan('octane:stop')->mustRun();
+            $this->assertSame(0, $master->wait());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
+    #[DataProvider('workermanCoroutineEventLoops')]
+    public function test_workerman_skips_timer_ticks_while_a_request_is_yielding(string $loop, string $class): void
+    {
+        $this->requireWorkermanEventLoop($loop);
+        $this->env['PROPANE_TEST_WORKERMAN_TIMERS'] = '1';
+        $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = $loop;
+        $port = $this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $master->start();
+        $held = null;
+
+        try {
+            $probe = $this->await($master, fn () => $this->request($port, 'ready'));
+            $this->assertSame('Workerman\\Events\\'.$class, $probe['event_loop']);
+            $ticks = $this->appPath.'/storage/timer-'.$probe['pid'];
+            $this->await($master, static fn () => is_file($ticks));
+
+            $held = $this->sendProbe($port, 'held', hold: true);
+            $this->await($master, fn () => is_file($this->appPath.'/storage/probe.waiting'));
+            $before = file_get_contents($ticks);
+            usleep(125_000);
+            $this->assertSame($before, file_get_contents($ticks));
+
+            touch($this->appPath.'/storage/probe.release');
+            $this->assertSame('held', $this->readProbe($held)['value']);
+            $this->await($master, static fn () => file_get_contents($ticks) !== $before);
+        } finally {
+            touch($this->appPath.'/storage/probe.release');
+            if (is_resource($held)) {
+                fclose($held);
+            }
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
+    public static function workermanTaskEventLoops(): array
+    {
+        return ['select' => ['select', 'Select'], ...self::workermanCoroutineEventLoops()];
+    }
+
+    #[DataProvider('workermanTaskEventLoops')]
+    public function test_workerman_dispatches_octane_tasks_in_warm_isolated_processes(string $loop, string $class): void
+    {
+        $this->requireWorkermanEventLoop($loop);
+        $this->env['PROPANE_TEST_WORKERMAN_EVENT_LOOP'] = $loop;
+        $port = $this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=1', '--task-workers=2', '--max-requests=30');
+        $taskRequest = fn (string $operation, string $value = '') => $this->request($port, $value, '/tasks/'.$operation, timeout: 4);
+        $master->start();
+
+        try {
+            $probe = $this->await($master, fn () => $this->request($port, 'task-pool'));
+            $this->assertSame('Workerman\\Events\\'.$class, $probe['event_loop']);
+            $first = $this->await($master, fn () => $taskRequest('pair', 'one'));
+            $second = $taskRequest('pair', 'two');
+            $this->assertSame('http-request', $second['scope']);
+            $workers = array_column($first['results'], 0);
+            $this->assertCount(2, array_unique($workers));
+            $this->assertNotContains($first['pid'], $workers);
+            $this->assertEqualsCanonicalizing($workers, array_column($second['results'], 0));
+            foreach ($second['results'] as [$pid, $previous, $received]) {
+                $this->assertNull($previous);
+                $this->assertTrue($received);
+            }
+
+            $this->assertSame([3 => null, 'false' => false], $taskRequest('values')['results']);
+            $this->assertSame([250_000, str_repeat('x', 256_000)], $taskRequest('large', str_repeat('z', 250_000))['results']);
+            $this->assertSame(['error' => 'LogicException', 'message' => 'task failed'], $taskRequest('error'));
+            $this->assertSame(['timeout' => true], $taskRequest('timeout'));
+            $timedOutPid = (int) file_get_contents($this->appPath.'/storage/timed-out-task');
+            $this->assertContains($timedOutPid, $workers);
+            $this->await($master, static fn () => ! posix_kill($timedOutPid, 0));
+
+            $replacement = $this->await($master, static function () use ($taskRequest) {
+                $response = $taskRequest('pair', bin2hex(random_bytes(4)));
+
+                return isset($response['results']) && is_array($response['results']['first'])
+                    && is_array($response['results']['second']) ? $response : null;
+            });
+            $this->assertNotContains($timedOutPid, array_column($replacement['results'], 0));
+            $this->assertSame([3 => null, 'false' => false], $taskRequest('values')['results']);
+            $this->assertSame(['slow' => false, 'fast' => 42], $taskRequest('partial')['results']);
+            $this->assertSame(['dispatched' => true], $taskRequest('dispatch'));
+            $this->await($master, fn () => is_file($this->appPath.'/storage/dispatched-task'));
+
+            $this->artisan('octane:stop')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
     public function test_workerman_reports_a_missing_event_loop_extension(): void
     {
         if (extension_loaded('ev')) {
@@ -325,6 +455,127 @@ final class RuntimeTest extends TestCase
         $body = $this->await($master, fn () => @file_get_contents($this->appPath.'/storage/'.$probe));
 
         return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function test_selected_scheduled_commands_run_on_workerman(): void
+    {
+        $this->env['QUEUE_CONNECTION'] = 'roadrunner';
+        $this->env['PROPANE_TEST_DATABASE_RUNNER'] = 'workerman';
+        $this->env['DB_CONNECTION'] = 'sqlite';
+        $this->env['DB_DATABASE'] = $this->appPath.'/queue.sqlite';
+        $this->env['CACHE_STORE'] = 'array';
+        touch($this->env['DB_DATABASE']);
+        file_put_contents($this->appPath.'/composer.json', json_encode([
+            'extra' => ['laravel' => ['dont-discover' => ['laravel/horizon', 'laravel/octane', 'roadrunner-php/laravel-bridge']]],
+        ], JSON_THROW_ON_ERROR));
+        (new Filesystem)->ensureDirectoryExists($this->appPath.'/routes');
+        file_put_contents($this->appPath.'/routes/console.php', <<<'PHP'
+            <?php
+
+            use Illuminate\Support\Facades\Artisan;
+            use Illuminate\Support\Facades\Schedule;
+            use Workerman\Worker;
+
+            Artisan::command('propane:test-scheduled {probe} {--label=} {--fail}', function (string $probe): int {
+                file_put_contents(storage_path($probe), json_encode([
+                    'event_loop' => class_exists(Worker::class, false) ? Worker::$eventLoopClass : null,
+                    'label' => $this->option('label'),
+                    'interactive' => $this->input->isInteractive(),
+                ], JSON_THROW_ON_ERROR));
+                $this->line("Executed $probe");
+
+                return $this->option('fail') ? 9 : 0;
+            });
+
+            Schedule::command('propane:test-scheduled', ['native'])->everyMinute();
+            Schedule::command('propane:test-scheduled', ['queued', '--label' => "Today's report"])
+                ->everyMinute()->runner('workerman')->name('queued-command')->onOneServer();
+            Schedule::command('propane:test-scheduled', ['failure', '--fail'])
+                ->runner('workerman', connection: 'database', queue: 'commands')->everyMinute()->name('failing-command');
+            PHP);
+
+        $this->artisan('make:queue-table')->mustRun();
+        $this->artisan('migrate', '--force')->mustRun();
+        $this->artisan('config:cache')->mustRun();
+        $scheduler = $this->artisan('schedule:run')->mustRun();
+        $this->assertFileExists($this->appPath.'/storage/native', $scheduler->getOutput());
+        $this->assertFileDoesNotExist($this->appPath.'/storage/queued');
+        $this->assertFileDoesNotExist($this->appPath.'/storage/failure');
+
+        $worker = $this->artisan('queue:work', 'database', '--queue=default,commands', '--max-jobs=2', '--tries=1', '--sleep=0', '--json')->mustRun();
+        $this->assertSame([
+            'event_loop' => 'Workerman\\Events\\Select',
+            'label' => "Today's report",
+            'interactive' => false,
+        ], $this->readQueueProbe($worker, 'queued'));
+        $this->assertSame('Workerman\\Events\\Select', $this->readQueueProbe($worker, 'failure')['event_loop']);
+        $this->assertStringContainsString('"status":"success"', $worker->getOutput());
+        $this->assertStringContainsString('"status":"failed"', $worker->getOutput());
+        $this->assertStringContainsString('exited with code 9', $worker->getOutput().$worker->getErrorOutput());
+        $this->assertStringContainsString('Executed queued', $worker->getErrorOutput());
+    }
+
+    #[DataProvider('roadRunnerLifecycles')]
+    public function test_selected_scheduled_commands_run_as_roadrunner_jobs(string $lifecycle): void
+    {
+        $this->configureRoadRunnerBinary();
+        $this->env['QUEUE_CONNECTION'] = 'roadrunner';
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $this->env['PROPANE_TEST_RR_LIFECYCLE'] = $lifecycle;
+        $this->env['CACHE_STORE'] = 'array';
+        $optionalProviders = ['laravel/horizon'];
+        if ($lifecycle === 'native') {
+            array_push($optionalProviders, 'laravel/octane', 'roadrunner-php/laravel-bridge');
+        }
+        file_put_contents($this->appPath.'/composer.json', json_encode([
+            'extra' => ['laravel' => ['dont-discover' => $optionalProviders]],
+        ], JSON_THROW_ON_ERROR));
+        (new Filesystem)->ensureDirectoryExists($this->appPath.'/routes');
+        file_put_contents($this->appPath.'/routes/console.php', <<<'PHP'
+            <?php
+
+            use Illuminate\Support\Facades\Artisan;
+            use Illuminate\Support\Facades\Schedule;
+
+            Artisan::command('propane:test-scheduled {probe} {--label=} {--fail}', function (string $probe): int {
+                file_put_contents(storage_path($probe), json_encode([
+                    'connection' => getenv('PROPANE_ROADRUNNER_QUEUE_CONNECTION'),
+                    'label' => $this->option('label'),
+                    'octane' => app()->bound('propane.test.octane-task'),
+                ], JSON_THROW_ON_ERROR));
+
+                return $this->option('fail') ? 9 : 0;
+            });
+
+            Schedule::command('propane:test-scheduled', ['queued', '--label' => "Today's report"])
+                ->everyMinute()->runner('roadrunner');
+            Schedule::command('propane:test-scheduled', ['failure', '--fail'])
+                ->runner('roadrunner', connection: 'roadrunner', queue: 'commands')->everyMinute();
+            PHP);
+
+        $this->artisan('config:cache')->mustRun();
+        $worker = $this->artisan('queue:work', 'roadrunner', '--queue=default,commands', '--max-jobs=2', '--tries=1', '--sleep=0', '--json');
+        $worker->start();
+
+        try {
+            $this->await($worker, fn () => $this->roadRunnerReady());
+            $scheduler = $this->artisan('schedule:run')->mustRun();
+            $this->assertStringNotContainsString('FAIL', $scheduler->getOutput());
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+            $this->assertSame([
+                'connection' => 'roadrunner',
+                'label' => "Today's report",
+                'octane' => $lifecycle === 'octane',
+            ], $this->readQueueProbe($worker, 'queued'));
+            $this->assertSame('roadrunner', $this->readQueueProbe($worker, 'failure')['connection']);
+            $this->assertStringContainsString('"status":"success"', $worker->getOutput());
+            $this->assertStringContainsString('"status":"failed"', $worker->getOutput());
+            $this->assertStringContainsString('exited with code 9', $worker->getOutput().$worker->getErrorOutput());
+        } finally {
+            if ($worker->isRunning()) {
+                $worker->stop(5);
+            }
+        }
     }
 
     #[DataProvider('workermanEventLoops')]
@@ -628,6 +879,7 @@ final class RuntimeTest extends TestCase
             'max_threads' => 4,
             'max_wait_time' => '4s',
             'metrics' => true,
+            'wait_metrics' => true,
             'pools' => [
                 'reports' => ['paths' => ['/probe/reports', '/probe/reports/*'], 'workers' => 1, 'max_threads' => 1],
             ],
@@ -655,9 +907,12 @@ final class RuntimeTest extends TestCase
             $status = $this->artisan('octane:status')->mustRun()->getOutput();
             $this->assertMatchesRegularExpression('/reports\s+\|\s+1\/1\s+\|\s+1\s+\|\s+1\s+\|/', $status);
             $this->assertSame('fast', $this->request($port, 'fast')['value'] ?? null);
+            usleep(125_000);
             touch($this->appPath.'/storage/probe.release');
             $this->assertSame('held', $this->readProbe($held)['value']);
             $this->assertSame('waiting', $this->readProbe($waiting)['value']);
+            $status = $this->artisan('octane:status')->mustRun()->getOutput();
+            $this->assertMatchesRegularExpression('/reports\s+\|.*\|\s+\d+\.\d+ ms\s+\|\s+(\d{3,}) ms\s+\|/', $status);
 
             $this->artisan('octane:reload')->mustRun();
             $this->await($server, fn () => $this->request($port, 'reloaded'));
@@ -735,6 +990,7 @@ final class RuntimeTest extends TestCase
             $this->assertSame([], $yaml['http']['middleware']);
             $this->assertSame('tcp://127.0.0.1:'.$rpcPort, $yaml['rpc']['listen']);
             $this->assertArrayNotHasKey('jobs', $yaml);
+            $this->assertArrayNotHasKey('kv', $yaml);
 
             $duplicate = $this->artisan('octane:start', '--server=roadrunner', '--port='.$this->freePort());
             $this->assertSame(1, $duplicate->run());
@@ -757,6 +1013,57 @@ final class RuntimeTest extends TestCase
         } finally {
             if ($master->isRunning()) {
                 $this->artisan('octane:stop', '--server=roadrunner')->run();
+                $master->stop(5);
+            }
+        }
+    }
+
+    public function test_roadrunner_dispatches_octane_tasks_in_a_separate_pool(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $port = $this->freePort();
+        $this->env['OCTANE_SERVER'] = 'roadrunner';
+        $this->env['PROPANE_TEST_RR_CACHE'] = 'roadrunner';
+        $this->env['PROPANE_TEST_RR_HTTP_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $master = $this->artisan('octane:start', '--port='.$port, '--workers=1', '--task-workers=2');
+        $master->start();
+        $taskRequest = fn (string $operation, string $value = '') => $this->request($port, $value, '/tasks/'.$operation, timeout: 4);
+
+        try {
+            $this->await($master, fn () => $this->request($port, 'ready'));
+            $pair = $taskRequest('pair', 'rr');
+            $this->assertSame('http-request', $pair['scope']);
+            $workers = array_column($pair['results'], 0);
+            $this->assertCount(2, array_unique($workers));
+            $this->assertNotContains($pair['pid'], $workers);
+            $this->assertSame([3 => null, 'false' => false], $taskRequest('values')['results']);
+            $this->assertSame(null, $this->request($port, 'shared', '/cache')['previous']);
+            $this->assertSame(['shared'], $taskRequest('cache')['results']);
+            $this->assertSame(['timeout' => true], $taskRequest('timeout'));
+            $timedOutPid = (int) file_get_contents($this->appPath.'/storage/timed-out-task');
+            $this->await($master, static fn () => ! posix_kill($timedOutPid, 0));
+            $this->await($master, static function () use ($taskRequest) {
+                $response = $taskRequest('pair', bin2hex(random_bytes(4)));
+
+                return isset($response['results']) && is_array($response['results']['first'])
+                    && is_array($response['results']['second']) ? $response : null;
+            });
+            $this->assertSame(['slow' => false, 'fast' => 42], $taskRequest('partial')['results']);
+
+            $this->assertSame(['dispatched' => true], $taskRequest('dispatch'));
+            $this->await($master, fn () => is_file($this->appPath.'/storage/dispatched-task'));
+            $this->artisan('octane:reload')->mustRun();
+            $fresh = $taskRequest('pair', 'rr-reloaded');
+            $this->assertCount(2, array_unique(array_column($fresh['results'], 0)));
+            $this->assertSame([], array_intersect($workers, array_column($fresh['results'], 0)));
+            $this->artisan('octane:stop')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+            foreach (array_column($fresh['results'], 0) as $pid) {
+                $this->assertFalse(posix_kill($pid, 0));
+            }
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop')->run();
                 $master->stop(5);
             }
         }
@@ -785,6 +1092,36 @@ final class RuntimeTest extends TestCase
             if ($server->isRunning()) {
                 $this->artisan('octane:stop', '--server=roadrunner')->run();
                 $server->stop(5);
+            }
+        }
+    }
+
+    public function test_roadrunner_generates_kv_for_the_laravel_cache_store(): void
+    {
+        $this->configureRoadRunnerBinary();
+        $port = $this->freePort();
+        $this->env['PROPANE_TEST_RR_CACHE'] = 'roadrunner';
+        $master = $this->artisan(
+            'octane:start', '--server=roadrunner', '--port='.$port, '--workers=1',
+            '--rpc-port='.$this->freePort(), '--max-requests=1',
+        );
+        $master->start();
+
+        try {
+            $first = $this->await($master, fn () => $this->request($port, 'shared-value', '/cache'));
+            $this->assertNull($first['previous']);
+            $second = $this->await($master, fn () => $this->request($port, 'second-value', '/cache'));
+            $this->assertNotSame($first['pid'], $second['pid']);
+            $this->assertSame('shared-value', $second['previous']);
+            $this->assertSame(['cache' => ['driver' => 'memory', 'config' => []]], $this->generatedConfig('http')['kv']);
+            $this->assertStringContainsString('config: {}', file_get_contents($this->roadRunnerConfigPath('http')));
+
+            $this->artisan('octane:stop', '--server=roadrunner')->mustRun();
+            $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());
+        } finally {
+            if ($master->isRunning()) {
+                $this->artisan('octane:stop', '--server=roadrunner')->run();
+                $master->stop(5);
             }
         }
     }
@@ -1356,13 +1693,13 @@ final class RuntimeTest extends TestCase
         return (int) substr(strrchr($address, ':'), 1);
     }
 
-    private function request(int $port, string $value, string $path = '/probe'): ?array
+    private function request(int $port, string $value, string $path = '/probe', float $timeout = 0.5): ?array
     {
         $context = stream_context_create(['http' => [
             'method' => 'POST',
             'header' => "Content-Type: application/json\r\nConnection: close",
             'content' => json_encode(['value' => $value]),
-            'timeout' => 0.5,
+            'timeout' => $timeout,
         ]]);
         $body = @file_get_contents("http://127.0.0.1:$port$path", context: $context);
 

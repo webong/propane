@@ -10,6 +10,9 @@ return [
 
     'workerman' => [
         'event_loop' => env('PROPANE_TEST_WORKERMAN_EVENT_LOOP'),
+        'timers' => env('PROPANE_TEST_WORKERMAN_TIMERS') ? [
+            \Webong\Propane\Tests\Fixtures\WorkerTimer::class => 0.025,
+        ] : [],
     ],
 
     'frankenphp' => json_decode(env('PROPANE_TEST_FRANKENPHP_CONFIG', '[]'), true, flags: JSON_THROW_ON_ERROR),
