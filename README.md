@@ -418,9 +418,30 @@ Propane generates a pipeline for the default queue and each queue selected by `q
 | `nsq` | Set `broker.addr` for nsqd and optionally `config.channel`. Requires a RoadRunner binary with the NSQ Jobs plugin. |
 | `nats` | Set `broker.addr` for JetStream. Use `config` for the stream and subject when they differ from the queue name. |
 | `kafka` | Set `broker.brokers` and the pipeline's consumer settings. Propane publishes to the first configured consumer topic by default. Set `options.topic` for a different publish topic. |
-| `rabbitmq` or `amqp` | Set the AMQP DSN in `broker` and the exchange and queue in `config`. RoadRunner v3 takes named connections and nested exchange and queue settings. [RoadRunner RabbitMQ configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/amqp) |
+| `rabbitmq` or `amqp` | Name each broker connection in `broker`, then set `config.connection`, `config.exchange`, and `config.queue` for each pipeline. See the example below. [RoadRunner RabbitMQ configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/amqp) |
 | `beanstalk` | Set `host` and optional `port`, or provide `broker.addr`. Propane uses the Laravel queue name as the tube by default. |
 | `google_pub_sub` | Set `config.project_id` and the Google Cloud or emulator endpoint in `broker`. Set `credentials` to an optional Application Default Credentials file path. [RoadRunner Google Pub/Sub configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/google-pub-sub) |
+
+RoadRunner 3 names each RabbitMQ connection. RoadRunner 2025.1 used a single `addr` and flat exchange and queue settings. RabbitMQ 4 only accepts durable queues here, and RoadRunner declares non-durable queues unless you set `durable`.
+
+```php
+'rabbitmq' => [
+    'driver' => 'rabbitmq',
+    'runner' => 'roadrunner',
+    'queue' => 'default',
+    'broker' => [
+        'main' => ['addr' => env('RABBITMQ_URL', 'amqp://guest:guest@127.0.0.1:5672/')],
+    ],
+    'config' => [
+        'connection' => 'main',
+        'exchange' => ['name' => 'laravel', 'type' => 'direct', 'durable' => true, 'declare' => true],
+    ],
+    'pipelines' => [
+        'default' => ['config' => ['queue' => ['name' => 'default', 'routing_key' => 'default', 'durable' => true]]],
+        'mail' => ['config' => ['queue' => ['name' => 'mail', 'routing_key' => 'mail', 'durable' => true]]],
+    ],
+],
+```
 
 Redis queues use `driver => 'redis'` with Workerman or Laravel's native workers. RoadRunner's Redis plugin provides key-value storage. [RoadRunner Redis plugin](https://github.com/roadrunner-server/redis)
 
