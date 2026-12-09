@@ -158,7 +158,8 @@ final class RoadRunnerHttpTest extends TestCase
             $this->assertNotSame($first['pid'], $second['pid']);
             $this->assertSame('shared-value', $second['previous']);
             $this->assertSame(['cache' => ['driver' => 'memory', 'config' => []]], $this->generatedConfig('http')['kv']);
-            $this->assertStringContainsString('config: {}', file_get_contents($this->roadRunnerConfigPath('http')));
+            // RoadRunner needs a map here, which parsing alone can't tell apart from an empty list.
+            $this->assertMatchesRegularExpression('/config: \{\s*\}/', file_get_contents($this->roadRunnerConfigPath('http')));
 
             $this->artisan('octane:stop', '--server=roadrunner')->mustRun();
             $this->assertSame(0, $master->wait(), $master->getOutput().$master->getErrorOutput());

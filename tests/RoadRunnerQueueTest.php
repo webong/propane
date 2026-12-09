@@ -286,6 +286,8 @@ final class RoadRunnerQueueTest extends TestCase
         $this->configureRoadRunnerBinary();
         $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
         $this->env['PROPANE_TEST_RR_DRIVER'] = 'boltdb';
+        // After RoadRunner's BoltDB driver recovers a job, its listener can take seconds to stop.
+        $this->env['PROPANE_TEST_RR_GRACE_PERIOD'] = '12s';
         $port = $this->freePort();
         $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
         $worker = $this->artisan('queue:work', '--queue=mail', '--once', '--sleep=5');

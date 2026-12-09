@@ -473,7 +473,7 @@ Set the supervisor's `connection` to a RoadRunner connection in `config/horizon.
 
 RoadRunner starts one process per connection. Supervisors sharing that connection contribute their queues and their `maxProcesses` to a single fixed pool under the first supervisor's name. Assign each RoadRunner connection a distinct `rpc` address when running several on one host.
 
-Choose either Horizon or a standalone `queue:work` for each RoadRunner connection. Horizon commands control the workers started by Horizon. Dispatching to a paused pipeline leaves it paused. Set RoadRunner's `endure.grace_period` to allow jobs to finish on shutdown.
+Choose either Horizon or a standalone `queue:work` for each RoadRunner connection. Horizon commands control the workers started by Horizon. Dispatching to a paused pipeline leaves it paused. Set RoadRunner's `endure.grace_period` to allow jobs to finish on shutdown. RoadRunner 2025.1 keeps an idle Jobs pool running until the grace period ends, so a standalone `queue:work` takes that long to exit. With BoltDB, keep it at 10 seconds or more: after a restart recovers an unacknowledged job, the BoltDB listener can take several seconds to stop.
 
 Propane generates `.rr.yaml` for each queue connection in `storage/framework/propane/roadrunner-jobs/connection-<name>`. Generated HTTP and queue files use mode `0600` and are replaced at startup. After changing Laravel configuration, rebuild the config cache if you use one and restart the affected process.
 

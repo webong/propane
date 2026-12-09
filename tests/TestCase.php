@@ -18,6 +18,9 @@ abstract class TestCase extends BaseTestCase
 {
     protected string $appPath;
 
+    /** @var list<Process> */
+    private array $processes = [];
+
     protected array $env = [
         'APP_ENV' => 'testing',
         'APP_DEBUG' => 'true',
@@ -254,7 +257,20 @@ abstract class TestCase extends BaseTestCase
 
     protected function artisan(string ...$arguments): Process
     {
-        return new Process([PHP_BINARY, 'artisan', ...$arguments], $this->appPath, $this->env, timeout: 55);
+        return $this->processes[] = new Process([PHP_BINARY, 'artisan', ...$arguments], $this->appPath, $this->env, timeout: 55);
+    }
+
+    /**
+     * Symfony only reads a background process's pipes when it is polled. A server whose
+     * output nobody reads blocks once the pipe fills, so read every started process.
+     */
+    protected function drainOutput(): void
+    {
+        foreach ($this->processes as $process) {
+            if ($process->isStarted() && ! $process->isTerminated()) {
+                $process->isRunning();
+            }
+        }
     }
 
     protected function freePort(): int
@@ -269,6 +285,7 @@ abstract class TestCase extends BaseTestCase
 
     protected function request(int $port, string $value, string $path = '/probe', float $timeout = 0.5): ?array
     {
+        $this->drainOutput();
         $context = stream_context_create(['http' => [
             'method' => 'POST',
             'header' => "Content-Type: application/json\r\nConnection: close",
@@ -306,6 +323,7 @@ abstract class TestCase extends BaseTestCase
 
     protected function horizonRequest(int $port, string $path, bool $authorized = true): ?array
     {
+        $this->drainOutput();
         $headers = $authorized ? "Connection: close\r\nX-Propane-Test: show-dashboard" : 'Connection: close';
         $context = stream_context_create(['http' => ['header' => $headers, 'ignore_errors' => true, 'timeout' => 2]]);
         $prefix = $this->env['PROPANE_TEST_HORIZON_PATH'] ?? 'horizon';
@@ -325,6 +343,7 @@ abstract class TestCase extends BaseTestCase
     {
         $deadline = hrtime(true) + 10_000_000_000;
         do {
+            $this->drainOutput();
             if ($value = $read()) {
                 return $value;
             }
