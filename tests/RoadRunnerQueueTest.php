@@ -146,10 +146,24 @@ final class RoadRunnerQueueTest extends TestCase
                 ['brokers' => ['kafka.example:9092']], ['consumer_options' => ['topics' => ['alerts']]]],
             'rabbitmq' => ['amqp', [
                 'driver' => 'rabbitmq',
-                'broker' => ['main' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/']],
-                'config' => ['connection' => 'main', 'queue' => ['name' => 'alerts', 'routing_key' => 'alerts']],
-            ], ['main' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/']],
-                ['connection' => 'main', 'queue' => ['name' => 'alerts', 'routing_key' => 'alerts']]],
+                'broker' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/'],
+            ], ['default' => ['addr' => 'amqp://user:password@rabbitmq.example:5672/']],
+                ['connection' => 'default', 'queue' => ['name' => 'alerts', 'routing_key' => 'alerts', 'durable' => true]]],
+            'amqp with named connections' => ['amqp', [
+                'broker' => [
+                    'main' => ['addr' => 'amqp://rabbitmq-a.example:5672/'],
+                    'backup' => ['addr' => 'amqp://rabbitmq-b.example:5672/'],
+                ],
+                'config' => ['connection' => 'backup', 'exchange' => ['name' => 'laravel']],
+                'pipelines' => ['alerts' => ['config' => ['priority' => 7, 'queue' => ['durable' => false]]]],
+            ], [
+                'main' => ['addr' => 'amqp://rabbitmq-a.example:5672/'],
+                'backup' => ['addr' => 'amqp://rabbitmq-b.example:5672/'],
+            ], [
+                'queue' => ['name' => 'alerts', 'routing_key' => 'alerts', 'durable' => false],
+                'connection' => 'backup',
+                'exchange' => ['name' => 'laravel'],
+            ]],
             'beanstalk' => ['beanstalk', ['host' => 'beanstalk.example', 'port' => 11301],
                 ['addr' => 'tcp://beanstalk.example:11301'], ['tube' => 'alerts']],
             'google_pub_sub' => ['google_pub_sub', [
@@ -262,6 +276,46 @@ final class RoadRunnerQueueTest extends TestCase
             $this->assertFileDoesNotExist($this->appPath.'/storage/completed');
             $events = array_map(fn (string $line) => json_decode($line, true, flags: JSON_THROW_ON_ERROR), explode("\n", trim($worker->getOutput())));
             $this->assertSame(['starting', 'released_after_exception', 'starting', 'success'], array_column($events, 'status'));
+        } finally {
+            if ($worker->isRunning()) {
+                $worker->stop(5);
+            }
+            $this->artisan('octane:stop')->mustRun();
+            $http->stop(5);
+        }
+    }
+
+    public function test_queue_work_consumes_rabbitmq_jobs_with_laravel_retries(): void
+    {
+        $url = getenv('PROPANE_TEST_RABBITMQ_URL');
+        if ($url === false) {
+            $this->markTestSkipped('Set PROPANE_TEST_RABBITMQ_URL to run RoadRunner Jobs against RabbitMQ.');
+        }
+        $this->configureRoadRunnerBinary();
+        // RabbitMQ keeps durable queues between runs, so each run uses its own queue.
+        $queue = 'mail-'.substr(md5($this->appPath), 0, 12);
+        $this->env['PROPANE_TEST_RR_DRIVER'] = 'rabbitmq';
+        $this->env['PROPANE_TEST_RR_BROKER_ADDR'] = $url;
+        $this->env['PROPANE_TEST_RR_JOBS_RPC'] = 'tcp://127.0.0.1:'.$this->freePort();
+        $this->env['CACHE_STORE'] = 'array';
+        $port = $this->freePort();
+        $http = $this->artisan('octane:start', '--port='.$port, '--workers=1');
+        $worker = $this->artisan('queue:work', 'roadrunner', '--queue='.$queue, '--tries=2', '--backoff=1', '--max-jobs=2');
+        $http->start();
+        $worker->start();
+
+        try {
+            $this->await($http, fn () => $this->request($port, 'ready'));
+            $this->await($worker, fn () => $this->roadRunnerReady());
+            $pipeline = Yaml::parseFile($this->roadRunnerConfigPath('jobs', 'roadrunner'))['jobs']['pipelines'][$queue];
+            $this->assertSame(['name' => $queue, 'routing_key' => $queue, 'durable' => true], $pipeline['config']['queue']);
+            $this->assertSame(['queued' => true], $this->request($port, 'dispatch', '/queue-probe/retry?queue='.$queue));
+            $this->assertSame(0, $worker->wait(), $worker->getOutput().$worker->getErrorOutput());
+
+            $retry = json_decode(file_get_contents($this->appPath.'/storage/retry'), true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame(2, $retry['attempts']);
+            $this->assertSame('roadrunner', $retry['connection']);
+            $this->assertSame($queue, $retry['queue']);
         } finally {
             if ($worker->isRunning()) {
                 $worker->stop(5);

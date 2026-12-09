@@ -47,6 +47,10 @@ final class RoadRunnerConnection
             default => [],
         };
 
+        if ($driver === 'amqp') {
+            return ['amqp' => (object) $this->amqpConnections()];
+        }
+
         return [$driver => (object) array_filter(
             array_replace($defaults, $this->connection['broker'] ?? []),
             static fn ($value) => $value !== null,
@@ -107,16 +111,42 @@ final class RoadRunnerConnection
             'beanstalk' => ['tube' => $queue],
             'boltdb' => ['file' => ($this->dataDirectory ?? storage_path('framework/propane/roadrunner-jobs'))
                 .'/queue-'.rawurlencode($queue).'.db'],
+            'amqp' => $this->amqpPipelineDefaults($queue, $driver),
             default => [],
         };
 
+        $config = array_replace(
+            $defaults,
+            $pipelineDriver === $driver ? ($this->connection['config'] ?? []) : [],
+            $definition['config'] ?? [],
+        );
+
+        if ($pipelineDriver === 'amqp' && is_array($config['queue'] ?? null)) {
+            // Fill the queue settings key by key so overriding one keeps the others.
+            $config['queue'] = array_replace($defaults['queue'], $config['queue']);
+        }
+
+        return ['driver' => $pipelineDriver, 'config' => $config] + $definition;
+    }
+
+    /**
+     * RoadRunner 3 names each AMQP connection. A single DSN in `broker.addr` becomes the "default" connection.
+     */
+    private function amqpConnections(): array
+    {
+        $broker = $this->connection['broker'] ?? [];
+
+        return isset($broker['addr']) ? ['default' => $broker] : $broker;
+    }
+
+    private function amqpPipelineDefaults(string $queue, string $driver): array
+    {
+        $connections = $driver === 'amqp' ? array_keys($this->amqpConnections()) : [];
+
         return [
-            'driver' => $pipelineDriver,
-            'config' => array_replace(
-                $defaults,
-                $pipelineDriver === $driver ? ($this->connection['config'] ?? []) : [],
-                $definition['config'] ?? [],
-            ),
-        ] + $definition;
+            ...(count($connections) === 1 ? ['connection' => $connections[0]] : []),
+            // RoadRunner declares transient queues by default, which RabbitMQ 4 rejects.
+            'queue' => ['name' => $queue, 'routing_key' => $queue, 'durable' => true],
+        ];
     }
 }

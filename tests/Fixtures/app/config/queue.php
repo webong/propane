@@ -8,6 +8,7 @@ return [
             'runner' => 'roadrunner',
             'queue' => 'default',
             'binary' => env('PROPANE_TEST_RR_BINARY'),
+            'broker' => array_filter(['addr' => env('PROPANE_TEST_RR_BROKER_ADDR')]),
             'endure' => ['grace_period' => env('PROPANE_TEST_RR_GRACE_PERIOD', '4s')],
             'lifecycle' => env('PROPANE_TEST_RR_LIFECYCLE'),
             'rpc' => env('PROPANE_TEST_RR_JOBS_RPC'),

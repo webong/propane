@@ -418,30 +418,22 @@ Propane generates a pipeline for the default queue and each queue selected by `q
 | `nsq` | Set `broker.addr` for nsqd and optionally `config.channel`. Requires a RoadRunner binary with the NSQ Jobs plugin. |
 | `nats` | Set `broker.addr` for JetStream. Use `config` for the stream and subject when they differ from the queue name. |
 | `kafka` | Set `broker.brokers` and the pipeline's consumer settings. Propane publishes to the first configured consumer topic by default. Set `options.topic` for a different publish topic. |
-| `rabbitmq` or `amqp` | Name each broker connection in `broker`, then set `config.connection`, `config.exchange`, and `config.queue` for each pipeline. See the example below. [RoadRunner RabbitMQ configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/amqp) |
+| `rabbitmq` or `amqp` | Set the RabbitMQ DSN in `broker.addr`. Propane declares a durable queue for each Laravel queue, routed by its name. See the example below. [RoadRunner RabbitMQ configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/amqp) |
 | `beanstalk` | Set `host` and optional `port`, or provide `broker.addr`. Propane uses the Laravel queue name as the tube by default. |
 | `google_pub_sub` | Set `config.project_id` and the Google Cloud or emulator endpoint in `broker`. Set `credentials` to an optional Application Default Credentials file path. [RoadRunner Google Pub/Sub configuration](https://docs.roadrunner.dev/docs/queues-and-jobs/google-pub-sub) |
 
-RoadRunner 3 names each RabbitMQ connection. RoadRunner 2025.1 used a single `addr` and flat exchange and queue settings. RabbitMQ 4 only accepts durable queues here, and RoadRunner declares non-durable queues unless you set `durable`.
+Propane generates RoadRunner 3's RabbitMQ configuration. A single DSN becomes a connection named `default`:
 
 ```php
 'rabbitmq' => [
     'driver' => 'rabbitmq',
     'runner' => 'roadrunner',
     'queue' => 'default',
-    'broker' => [
-        'main' => ['addr' => env('RABBITMQ_URL', 'amqp://guest:guest@127.0.0.1:5672/')],
-    ],
-    'config' => [
-        'connection' => 'main',
-        'exchange' => ['name' => 'laravel', 'type' => 'direct', 'durable' => true, 'declare' => true],
-    ],
-    'pipelines' => [
-        'default' => ['config' => ['queue' => ['name' => 'default', 'routing_key' => 'default', 'durable' => true]]],
-        'mail' => ['config' => ['queue' => ['name' => 'mail', 'routing_key' => 'mail', 'durable' => true]]],
-    ],
+    'broker' => ['addr' => env('RABBITMQ_URL', 'amqp://guest:guest@127.0.0.1:5672/')],
 ],
 ```
+
+Each queue's name and routing key default to the Laravel queue name, and queues are durable because RabbitMQ 4 rejects RoadRunner's default non-durable queues. Settings under `config.queue` override these defaults one key at a time, so set `config.queue.durable` to `false` to keep an existing non-durable queue. `config.exchange` uses RoadRunner's defaults. To use several brokers, name each connection in `broker` and set `config.connection` on the connection or on a pipeline.
 
 Redis queues use `driver => 'redis'` with Workerman or Laravel's native workers. RoadRunner's Redis plugin provides key-value storage. [RoadRunner Redis plugin](https://github.com/roadrunner-server/redis)
 
@@ -552,6 +544,7 @@ Tests that need a runtime or PHP extension that isn’t available are skipped. S
 | Variable | Enables |
 | --- | --- |
 | `PROPANE_TEST_RR` | RoadRunner HTTP, task worker, cache, and queue tests. Download the binary with `vendor/bin/rr get-binary`. |
+| `PROPANE_TEST_RABBITMQ_URL` | RoadRunner Jobs against RabbitMQ, for example `amqp://guest:guest@127.0.0.1:5672/`. Requires `PROPANE_TEST_RR`. |
 | `PROPANE_TEST_REDIS_PORT` | Redis queue and Horizon tests. Requires the `redis` PHP extension. |
 | `PROPANE_TEST_FRANKENPHP` | FrankenPHP configuration, pool, and status tests. These tests use FrankenPHP 1.14. |
 

@@ -53,8 +53,13 @@ jobs:
         image: redis:7-alpine
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+      rabbitmq:
+        image: rabbitmq:4-alpine
+        ports: ['5672:5672']
+        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 10s --health-retries 20
     env:
       PROPANE_TEST_REDIS_PORT: '6379'
+      PROPANE_TEST_RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672/
     steps:
       - uses: actions/checkout@v4
 
