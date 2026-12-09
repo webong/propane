@@ -16,7 +16,7 @@ concurrency:
 
 env:
   COMPOSER_NO_INTERACTION: '1'
-  RR_VERSION: 2025.1.15
+  RR_VERSION: 3.3.2
 
 jobs:
   static:
